@@ -41,10 +41,10 @@ Most portfolio boards stop at CRUD. AgentBoard focuses on coordination:
 | Backend    | Node.js, TypeScript, Express 5                                  |
 | Database   | PostgreSQL 16 with Prisma 7 (`prisma-client` + `@prisma/adapter-pg`) |
 | Auth       | httpOnly JWT session cookie (`jose`) and bcrypt password hashes |
-| Realtime   | WebSockets (`ws`) with an in-process presence hub, session-cookie auth |
+| Realtime   | WebSockets (`ws`), DB-backed presence and Postgres `LISTEN/NOTIFY` fan-out across instances |
 | Agent tool | Model Context Protocol server over stdio (`@modelcontextprotocol/sdk`) |
 | Tests      | Vitest + Supertest against a real PostgreSQL test database      |
-| Deploy     | Railway/Render (API + WebSockets) and Neon/Supabase (DB) — planned |
+| Deploy     | Vercel Functions (Express + WebSockets) and Neon Postgres — planned |
 
 ## Getting started
 
@@ -166,16 +166,22 @@ Client → server messages (JSON):
 | `{ "type": "subscribe", "boardId": "…" }` | Join a board's room after a membership check                  |
 | `{ "type": "viewing", "taskId": "…" \| null }` | Announce which task you are looking at                   |
 | `{ "type": "unsubscribe" }`               | Leave the current board room                                  |
-| `{ "type": "ping" }`                      | Application-level ping (the server also sends WS pings every 30s) |
+| `{ "type": "ping" }`                      | Application-level ping (the server also sends WS pings every 15s) |
 
 Server → client messages: `ready`, `subscribed`, `presence` (`viewers: [{ connectionId, user, taskId }]`), `pong`, `error`, and board events. Every REST mutation publishes one event to all subscribers of the board after its transaction commits:
 
 - `task.created`, `task.updated` (edits, moves and lease claim/release/renewal; payload is the full task with assignee, creator, lease holder and comment count), `task.deleted`
 - `comment.created` (full comment plus the new `commentCount` — these are the live per-task messages)
 - `column.created`, `column.updated`, `column.deleted`
-- `board.updated`, `board.deleted`
+- `board.updated` (`{ id, name, description }`), `board.deleted`
 
-Presence is tracked per connection in memory, so the same user in two tabs appears as two viewers and a disconnect removes that viewer immediately. The client reconnects with exponential backoff and re-subscribes automatically.
+**Multi-instance by design.** The realtime hub does not rely on process memory, so it also works when the API runs as several processes or serverless functions:
+
+- **Presence** lives in the `RealtimePresence` table (one row per open connection with board, user, optional task and a heartbeat timestamp). Every instance reads the same viewers; each socket pings every 15s, refreshes its row, and rows older than 45s (for example from a crashed instance) are hidden and pruned.
+- **Event fan-out** broadcasts to local sockets immediately and sends the event through `pg_notify` on `agentboard_events`. Every instance keeps a dedicated `LISTEN` connection and rebroadcasts events from other instances to its own subscribers, skipping its own origin. Presence changes are announced the same way on `agentboard_presence`.
+- The listener uses `REALTIME_DATABASE_URL`, falling back to `DATABASE_URL_UNPOOLED` and then `DATABASE_URL`. Long-running hosts start it eagerly; on Vercel (`VERCEL=1`) it starts lazily when a WebSocket connects. Payloads larger than 7900 bytes are not forwarded across instances, and the listener reconnects with capped exponential backoff.
+
+The same user in two tabs appears as two viewers and a disconnect removes that viewer immediately. The client reconnects with exponential backoff and re-subscribes automatically, which also covers serverless platforms closing WebSockets at the function's maximum duration.
 
 ### Task leases in practice
 
