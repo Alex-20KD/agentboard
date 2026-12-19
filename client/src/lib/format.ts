@@ -65,6 +65,12 @@ export function describeActivity(activity: Activity): string {
     }
     case 'task.deleted':
       return `${actor} deleted "${title}"`;
+    case 'task.claimed':
+      return `${actor} claimed "${title}"`;
+    case 'task.lease_renewed':
+      return `${actor} renewed their lease on "${title}"`;
+    case 'task.released':
+      return `${actor} released "${title}"`;
     case 'comment.created':
       return `${actor} commented on "${title}"`;
     default:

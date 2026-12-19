@@ -3,23 +3,41 @@ import { SortableContext, useSortable, verticalListSortingStrategy } from '@dnd-
 import { CSS } from '@dnd-kit/utilities';
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 
+import { useAuth } from '../context/auth-context';
+import { isLockActive } from '../lib/format';
 import type { Column as ColumnType, Task } from '../lib/types';
 import { CheckIcon, PencilIcon, PlusIcon, TrashIcon, XIcon } from './Icons';
 import { TaskCard } from './TaskCard';
 
-function SortableTaskCard({ task, onOpen }: { task: Task; onOpen: (taskId: string) => void }) {
+function SortableTaskCard({
+  task,
+  onOpen,
+  currentUserId,
+}: {
+  task: Task;
+  onOpen: (taskId: string) => void;
+  currentUserId: string | undefined;
+}) {
+  const lockedByOther = Boolean(
+    task.lockedById && task.lockedById !== currentUserId && isLockActive(task.lockExpiresAt),
+  );
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: task.id,
     data: { type: 'task', columnId: task.columnId },
+    disabled: lockedByOther,
   });
+
+  // A task claimed by someone else stays clickable (to read and comment) but
+  // must not advertise itself as a draggable control.
+  const dragProps = lockedByOther ? {} : { ...attributes, ...listeners };
 
   return (
     <div
       ref={setNodeRef}
       style={{ transform: CSS.Transform.toString(transform), transition }}
-      className={`sortable-task${isDragging ? ' is-dragging' : ''}`}
-      {...attributes}
-      {...listeners}
+      className={`sortable-task${isDragging ? ' is-dragging' : ''}${lockedByOther ? ' is-locked' : ''}`}
+      title={lockedByOther ? 'Claimed by someone else — open the task for details' : undefined}
+      {...dragProps}
     >
       <TaskCard task={task} onClick={() => onOpen(task.id)} />
     </div>
@@ -41,6 +59,7 @@ export function KanbanColumn({
   onRenameColumn,
   onDeleteColumn,
 }: ColumnProps) {
+  const { user } = useAuth();
   const { setNodeRef, isOver } = useDroppable({
     id: `col:${column.id}`,
     data: { type: 'column', columnId: column.id },
@@ -200,7 +219,12 @@ export function KanbanColumn({
       <div className="column-tasks">
         <SortableContext items={column.tasks.map((task) => task.id)} strategy={verticalListSortingStrategy}>
           {column.tasks.map((task) => (
-            <SortableTaskCard key={task.id} task={task} onOpen={onOpenTask} />
+            <SortableTaskCard
+              key={task.id}
+              task={task}
+              onOpen={onOpenTask}
+              currentUserId={user?.id}
+            />
           ))}
         </SortableContext>
 

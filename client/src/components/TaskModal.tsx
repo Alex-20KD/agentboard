@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent, type KeyboardEvent } from 'react';
 
-import { api, errorMessage } from '../lib/api';
+import { useAuth } from '../context/auth-context';
+import { api, ApiError, errorMessage } from '../lib/api';
 import { formatDateTime, isLockActive, PRIORITY_LABELS, PRIORITY_ORDER, timeAgo } from '../lib/format';
 import type { BoardDetail, Comment, Priority, Task, TaskDetail } from '../lib/types';
 import { Avatar } from './Avatar';
@@ -31,6 +32,8 @@ export function TaskModal({
   onTaskDeleted,
   onCommentAdded,
 }: TaskModalProps) {
+  const { user } = useAuth();
+
   const [detail, setDetail] = useState<TaskDetail | null>(null);
   const [form, setForm] = useState<FormState | null>(null);
   const [loading, setLoading] = useState(true);
@@ -40,6 +43,8 @@ export function TaskModal({
   const [formError, setFormError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [lockBusy, setLockBusy] = useState(false);
+  const [lockError, setLockError] = useState<string | null>(null);
   const [commentText, setCommentText] = useState('');
   const [postingComment, setPostingComment] = useState(false);
   const [commentError, setCommentError] = useState<string | null>(null);
@@ -53,6 +58,7 @@ export function TaskModal({
     setConfirmDelete(false);
     setSaved(false);
     setFormError(null);
+    setLockError(null);
     setCommentError(null);
     setCommentText('');
 
@@ -80,17 +86,69 @@ export function TaskModal({
     };
   }, [taskId]);
 
+  const activeLock =
+    detail && detail.lockedBy && isLockActive(detail.lockExpiresAt)
+      ? { by: detail.lockedBy, mine: detail.lockedById === user?.id }
+      : null;
+  const lockedByOther = activeLock !== null && !activeLock.mine;
+
   const dirty =
     detail !== null &&
     form !== null &&
-    (form.title !== detail.title ||
-      form.description !== (detail.description ?? '') ||
+    (form.title.trim() !== detail.title ||
+      form.description.trim() !== (detail.description ?? '') ||
       form.priority !== detail.priority ||
       form.assigneeId !== (detail.assigneeId ?? ''));
 
+  const refreshTaskFromServer = async () => {
+    try {
+      const res = await api<{ task: TaskDetail }>(`/api/tasks/${taskId}`);
+      setDetail(res.task);
+      onTaskUpdated(res.task);
+    } catch {
+      // The next user action will surface any persistent error.
+    }
+  };
+
+  const handleClaim = async () => {
+    if (lockBusy) return;
+    setLockBusy(true);
+    setLockError(null);
+    try {
+      const res = await api<{ task: Task }>(`/api/tasks/${taskId}/claim`, { method: 'POST' });
+      setDetail((prev) => (prev ? { ...prev, ...res.task, comments: prev.comments } : prev));
+      onTaskUpdated(res.task);
+    } catch (err) {
+      setLockError(errorMessage(err));
+      if (err instanceof ApiError && err.code === 'TASK_LOCKED') {
+        await refreshTaskFromServer();
+      }
+    } finally {
+      setLockBusy(false);
+    }
+  };
+
+  const handleRelease = async () => {
+    if (lockBusy) return;
+    setLockBusy(true);
+    setLockError(null);
+    try {
+      const res = await api<{ task: Task }>(`/api/tasks/${taskId}/release`, { method: 'POST' });
+      setDetail((prev) => (prev ? { ...prev, ...res.task, comments: prev.comments } : prev));
+      onTaskUpdated(res.task);
+    } catch (err) {
+      setLockError(errorMessage(err));
+      if (err instanceof ApiError && err.code === 'TASK_LOCKED') {
+        await refreshTaskFromServer();
+      }
+    } finally {
+      setLockBusy(false);
+    }
+  };
+
   const handleSave = async (event: FormEvent) => {
     event.preventDefault();
-    if (!form || !detail || saving) return;
+    if (!form || !detail || saving || lockedByOther) return;
     const title = form.title.trim();
     if (!title) {
       setFormError('Title cannot be empty');
@@ -101,14 +159,17 @@ export function TaskModal({
     setFormError(null);
     setSaved(false);
     try {
+      const description = form.description.trim() ? form.description.trim() : null;
+      const assigneeId = form.assigneeId || null;
+      const payload: Record<string, unknown> = {};
+      if (title !== detail.title) payload.title = title;
+      if (description !== detail.description) payload.description = description;
+      if (form.priority !== detail.priority) payload.priority = form.priority;
+      if (assigneeId !== detail.assigneeId) payload.assigneeId = assigneeId;
+
       const res = await api<{ task: Task }>(`/api/tasks/${taskId}`, {
         method: 'PATCH',
-        json: {
-          title,
-          description: form.description.trim() ? form.description.trim() : null,
-          priority: form.priority,
-          assigneeId: form.assigneeId || null,
-        },
+        json: payload,
       });
       const updated = res.task;
       setDetail((prev) => (prev ? { ...prev, ...updated, comments: prev.comments } : prev));
@@ -122,7 +183,12 @@ export function TaskModal({
       setSaved(true);
       window.setTimeout(() => setSaved(false), 2500);
     } catch (err) {
-      setFormError(errorMessage(err));
+      if (err instanceof ApiError && err.code === 'TASK_LOCKED') {
+        setLockError(errorMessage(err));
+        await refreshTaskFromServer();
+      } else {
+        setFormError(errorMessage(err));
+      }
     } finally {
       setSaving(false);
     }
@@ -136,7 +202,13 @@ export function TaskModal({
       await api(`/api/tasks/${taskId}`, { method: 'DELETE' });
       onTaskDeleted(taskId);
     } catch (err) {
-      setFormError(errorMessage(err));
+      if (err instanceof ApiError && err.code === 'TASK_LOCKED') {
+        setLockError(errorMessage(err));
+        setConfirmDelete(false);
+        await refreshTaskFromServer();
+      } else {
+        setFormError(errorMessage(err));
+      }
       setDeleting(false);
     }
   };
@@ -171,8 +243,6 @@ export function TaskModal({
     }
   };
 
-  const locked = detail && detail.lockedBy && isLockActive(detail.lockExpiresAt) ? detail.lockedBy : null;
-
   return (
     <Modal
       title="Task details"
@@ -182,7 +252,12 @@ export function TaskModal({
         detail && form ? (
           <div className="task-modal-footer">
             <div className="footer-left">
-              {confirmDelete ? (
+              {lockedByOther && activeLock ? (
+                <span className="locked-note">
+                  <LockIcon size={13} />
+                  Read-only while {activeLock.by.name} holds the lease
+                </span>
+              ) : confirmDelete ? (
                 <div className="confirm-delete">
                   <span>Delete permanently?</span>
                   <button
@@ -219,7 +294,7 @@ export function TaskModal({
                 type="submit"
                 form="task-form"
                 className="btn btn-primary"
-                disabled={!dirty || saving || !form.title.trim()}
+                disabled={!dirty || saving || !form.title.trim() || lockedByOther}
               >
                 {saving ? 'Saving…' : 'Save changes'}
               </button>
@@ -244,15 +319,55 @@ export function TaskModal({
 
       {!loading && detail && form && (
         <div className="task-modal-content">
-          {locked && detail.lockExpiresAt && (
-            <div className="lock-banner">
+          <div className={`lock-bar${activeLock ? (activeLock.mine ? ' is-mine' : ' is-other') : ''}`}>
+            <div className="lock-bar-info">
               <LockIcon size={15} />
-              <span>
-                Claimed by <strong>{locked.name}</strong>
-                {locked.kind === 'AGENT' ? ' (AI agent)' : ''} · lease until{' '}
-                {formatDateTime(detail.lockExpiresAt)}
-              </span>
+              {activeLock ? (
+                activeLock.mine ? (
+                  <span>
+                    <strong>You hold the lease</strong> · expires{' '}
+                    {detail.lockExpiresAt ? formatDateTime(detail.lockExpiresAt) : ''}
+                  </span>
+                ) : (
+                  <span>
+                    <strong>{activeLock.by.name}</strong>
+                    {activeLock.by.kind === 'AGENT' ? ' (AI agent)' : ''} is working on this · lease
+                    until {detail.lockExpiresAt ? formatDateTime(detail.lockExpiresAt) : ''}
+                  </span>
+                )
+              ) : (
+                <span>Unclaimed. Claim it to tell everyone you are working on it.</span>
+              )}
             </div>
+
+            {!lockedByOther &&
+              (activeLock?.mine ? (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => void handleRelease()}
+                  disabled={lockBusy}
+                >
+                  <LockIcon size={13} />
+                  {lockBusy ? 'Releasing…' : 'Release lease'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => void handleClaim()}
+                  disabled={lockBusy}
+                >
+                  <LockIcon size={13} />
+                  {lockBusy ? 'Claiming…' : 'Claim task'}
+                </button>
+              ))}
+          </div>
+
+          {lockError && (
+            <p className="inline-error lock-error" role="alert">
+              {lockError}
+            </p>
           )}
 
           <form id="task-form" className="form" onSubmit={handleSave}>
@@ -263,6 +378,7 @@ export function TaskModal({
                 onChange={(event) => setForm({ ...form, title: event.target.value })}
                 maxLength={200}
                 required
+                disabled={lockedByOther}
               />
             </label>
 
@@ -274,6 +390,7 @@ export function TaskModal({
                 rows={4}
                 maxLength={5000}
                 placeholder="Add more context for whoever picks this up…"
+                disabled={lockedByOther}
               />
             </label>
 
@@ -283,6 +400,7 @@ export function TaskModal({
                 <select
                   value={form.priority}
                   onChange={(event) => setForm({ ...form, priority: event.target.value as Priority })}
+                  disabled={lockedByOther}
                 >
                   {PRIORITY_ORDER.map((priority) => (
                     <option key={priority} value={priority}>
@@ -297,6 +415,7 @@ export function TaskModal({
                 <select
                   value={form.assigneeId}
                   onChange={(event) => setForm({ ...form, assigneeId: event.target.value })}
+                  disabled={lockedByOther}
                 >
                   <option value="">Unassigned</option>
                   {board.members.map((member) => (
