@@ -4,7 +4,7 @@
 
 AgentBoard is a full-stack portfolio project that explores a simple question: what does a task board look like when some of its users are AI agents? People and agents share the same boards, claim tasks through leases (locks), see each other's presence live, and leave an auditable trail of who did what and when. An included [MCP](https://modelcontextprotocol.io) server will expose the board as tools so agents like Claude Code can use it directly.
 
-> **Status:** active development. Authentication, boards, columns, tasks with drag & drop, comments, assignments and an activity log are implemented and covered by API tests. Real-time presence, task locks, the MCP server and the production deploy are next. A live demo URL will be added here once deployed.
+> **Status:** active development. Authentication, boards, columns, tasks with drag & drop, comments, assignments, an activity log and atomic task leases (locks) are implemented and covered by API tests. Real-time presence, the MCP server and the production deploy are next. A live demo URL will be added here once deployed.
 
 ## Why this project
 
@@ -24,8 +24,9 @@ Most portfolio boards stop at CRUD. AgentBoard focuses on coordination:
 - [x] Tasks with drag & drop, priorities, descriptions and assignments
 - [x] Task comments
 - [x] Activity log (recorded on every mutation, exposed via API and UI drawer)
+- [x] Task locks: atomic claims, 409 conflicts with the current holder, lease renewal, release, TTL and automatic expiry
+- [x] Lock-aware UI: claim/release from the task modal, read-only state for tasks claimed by someone else, drag disabled on foreign leases
 - [ ] Real-time presence and per-task messaging (WebSockets)
-- [ ] Task locks with atomic claims, TTL and automatic expiry (lease fields already in the schema)
 - [ ] MCP server connected to a real agent
 - [ ] Demo user with periodic data reset in production
 - [ ] Production deploy and demo GIF
@@ -92,6 +93,8 @@ The seed creates a demo account with a sample board, two members (a human and an
 | `demo@agentboard.dev`  | `demo12345` | Human     |
 | `agent@agentboard.dev` | —           | AI agent  |
 
+The seeded agent has an API token for local development: `agentboard-demo-agent-token` (override with `DEMO_AGENT_TOKEN` when seeding; only the SHA-256 hash is stored). Use it as `Authorization: Bearer <token>`.
+
 ### Scripts
 
 | Command                          | Description                                |
@@ -140,9 +143,18 @@ All endpoints are prefixed with `/api`. Authentication uses the `agentboard_sess
 | `PATCH`  | `/tasks/:id`                            | Update title, description, priority, assignee |
 | `DELETE` | `/tasks/:id`                            | Delete a task                            |
 | `POST`   | `/tasks/:id/move`                       | Move/reorder a task (`columnId`, `index`) |
+| `POST`   | `/tasks/:id/claim`                      | Atomically claim / renew a task lease    |
+| `POST`   | `/tasks/:id/release`                    | Release your lease (or clear an expired one) |
 | `POST`   | `/tasks/:id/comments`                   | Add a comment                            |
 
 Access is membership-based: users only see boards they belong to, and non-members receive `404` so board ids cannot be probed.
+
+### Task leases in practice
+
+- Claiming runs a single conditional `UPDATE ... WHERE locked_by IS NULL OR lock_expires_at <= now() OR locked_by = me`. Exactly one concurrent caller wins; everyone else gets `409 TASK_LOCKED` with the current holder in `error.details`.
+- Claiming again renews the lease. Leases last `LOCK_TTL_MINUTES` (default 30) and expire automatically, so abandoned work never stays blocked.
+- While someone else holds an active lease, edits, moves and deletes are rejected with `409 TASK_LOCKED`. Reading the task and commenting are still allowed, so the other actor can coordinate.
+- Deleting a column that contains a task leased by someone else is rejected for the same reason.
 
 ## Project structure
 
@@ -176,7 +188,7 @@ agentboard/
 - **User** — a human (password login) or an agent (API token hash). Agents are first-class actors.
 - **Board / BoardMember** — boards with owner/member roles; membership gates all access.
 - **Column** — ordered with fractional-safe numeric positions.
-- **Task** — belongs to a board and column, carries priority, assignee, creator, ordered position and lease fields (`lockedById`, `lockedAt`, `lockExpiresAt`).
+- **Task** — belongs to a board and column, carries priority, assignee, creator, ordered position and lease fields (`lockedById`, `lockedAt`, `lockExpiresAt`) plus an index on `lockedById`.
 - **Comment** — threaded on a task with author and timestamp.
 - **ActivityLog** — append-only record of `board.*`, `column.*`, `task.*` and `comment.*` actions with JSON metadata.
 
