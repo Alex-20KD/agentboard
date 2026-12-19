@@ -2,9 +2,9 @@
 
 **A real-time Kanban board where humans and AI agents coordinate work without stepping on each other.**
 
-AgentBoard is a full-stack portfolio project that explores a simple question: what does a task board look like when some of its users are AI agents? People and agents share the same boards, claim tasks through leases (locks), see each other's presence live, and leave an auditable trail of who did what and when. An included [MCP](https://modelcontextprotocol.io) server will expose the board as tools so agents like Claude Code can use it directly.
+AgentBoard is a full-stack portfolio project that explores a simple question: what does a task board look like when some of its users are AI agents? People and agents share the same boards, claim tasks through leases (locks), see each other's presence live, and leave an auditable trail of who did what and when. An included [MCP](https://modelcontextprotocol.io) server exposes the board as tools so agents like Claude Code can use it directly.
 
-> **Status:** active development. Authentication, boards, columns, tasks with drag & drop, comments, assignments, an activity log, atomic task leases (locks) and real-time presence, task messages and live board sync over WebSockets are implemented and covered by API and WebSocket tests. The MCP server and the production deploy are next. A live demo URL will be added here once deployed.
+> **Status:** active development. Authentication, boards, columns, tasks with drag & drop, comments, assignments, an activity log, atomic task leases (locks), real-time presence, task messages and live board sync over WebSockets, and the MCP server are implemented and covered by tests. The production deploy is next. A live demo URL will be added here once deployed.
 
 ## Why this project
 
@@ -13,11 +13,11 @@ Most portfolio boards stop at CRUD. AgentBoard focuses on coordination:
 - **Presence** — who is online and which task they are looking at, over WebSockets.
 - **Locks (leases)** — claiming a task is atomic. If someone else (human or agent) already holds it, you get a clear conflict instead of a collision. Leases expire automatically so abandoned work never stays blocked.
 - **Task memory** — an append-only activity log answers "who did what, and when?".
-- **MCP server** — agents can `claim_task`, `release_task`, `send_message` and `list_active_work` without a browser.
+- **MCP server** — agents can `list_active_work`, `claim_task`, `release_task` and `send_message` from Claude Code or any MCP client, without a browser.
 
 ## Features
 
-- [x] Monorepo scaffold (React + TypeScript client, Node + TypeScript API)
+- [x] Monorepo scaffold (React + TypeScript client, Node + TypeScript API, TypeScript MCP server)
 - [x] Email/password authentication with httpOnly session cookies
 - [x] Agent API token authentication at the auth layer (ready for MCP)
 - [x] Boards and columns
@@ -29,7 +29,7 @@ Most portfolio boards stop at CRUD. AgentBoard focuses on coordination:
 - [x] Real-time presence over WebSockets: who is online on a board and which task each person (or agent) is viewing
 - [x] Live board sync: tasks, moves, columns, edits, leases and comments update in every open tab instantly
 - [x] Per-task messaging: comments are delivered live to everyone with the task open
-- [ ] MCP server connected to a real agent
+- [x] MCP server over stdio (`list_active_work`, `claim_task`, `release_task`, `send_message`) with a project-scoped Claude Code config
 - [ ] Demo user with periodic data reset in production
 - [ ] Production deploy and demo GIF
 
@@ -42,7 +42,7 @@ Most portfolio boards stop at CRUD. AgentBoard focuses on coordination:
 | Database   | PostgreSQL 16 with Prisma 7 (`prisma-client` + `@prisma/adapter-pg`) |
 | Auth       | httpOnly JWT session cookie (`jose`) and bcrypt password hashes |
 | Realtime   | WebSockets (`ws`) with an in-process presence hub, session-cookie auth |
-| Agent tool | Model Context Protocol server (planned)                         |
+| Agent tool | Model Context Protocol server over stdio (`@modelcontextprotocol/sdk`) |
 | Tests      | Vitest + Supertest against a real PostgreSQL test database      |
 | Deploy     | Railway/Render (API + WebSockets) and Neon/Supabase (DB) — planned |
 
@@ -102,10 +102,12 @@ The seeded agent has an API token for local development: `agentboard-demo-agent-
 | Command                          | Description                                |
 | -------------------------------- | ------------------------------------------ |
 | `pnpm dev`                       | Run client and server in watch mode        |
-| `pnpm build`                     | Build client and server for production     |
+| `pnpm build`                     | Build client, server and MCP server        |
 | `pnpm typecheck`                 | Type-check every workspace                 |
 | `pnpm lint`                      | Lint every workspace                       |
-| `pnpm test`                      | Run the API integration tests              |
+| `pnpm test`                      | Run the API, WebSocket and MCP tests       |
+| `pnpm --filter @agentboard/mcp build` | Compile the MCP server to `mcp/dist`  |
+| `pnpm --filter @agentboard/mcp start` | Run the compiled MCP server over stdio |
 | `pnpm --filter server db:migrate`| Create/apply migrations in development     |
 | `pnpm --filter server db:deploy` | Apply existing migrations                  |
 | `pnpm --filter server db:seed`   | Seed the demo board                        |
@@ -119,6 +121,8 @@ The integration tests run against a real PostgreSQL database named `agentboard_t
 docker exec agentboard-db createdb -U agentboard agentboard_test
 pnpm test
 ```
+
+Server tests cover authentication, boards, tasks, leases and the WebSocket hub against `agentboard_test`. The MCP package tests the tools and the REST client in memory with the official MCP client (`InMemoryTransport`) and a fake API, so they need no database.
 
 ## API overview
 
@@ -180,10 +184,65 @@ Presence is tracked per connection in memory, so the same user in two tabs appea
 - While someone else holds an active lease, edits, moves and deletes are rejected with `409 TASK_LOCKED`. Reading the task and commenting are still allowed, so the other actor can coordinate.
 - Deleting a column that contains a task leased by someone else is rejected for the same reason.
 
+## MCP server
+
+`@agentboard/mcp` is a stdio [Model Context Protocol](https://modelcontextprotocol.io) server that lets AI agents work the board like any other member. It authenticates with an agent API token (`Authorization: Bearer <token>`) and calls the same REST API humans use, so leases and activity records are identical and every action shows up live in open browser tabs.
+
+Build it first (or run `pnpm build` at the root):
+
+```bash
+pnpm --filter @agentboard/mcp build
+```
+
+Configure it with two environment variables:
+
+| Variable               | Required | Description                                              |
+| ---------------------- | -------- | -------------------------------------------------------- |
+| `AGENTBOARD_API_URL`   | No       | API base URL. Defaults to `http://localhost:4000`.       |
+| `AGENTBOARD_API_TOKEN` | Yes      | API token of an agent user that is a member of the board |
+
+### Tools
+
+| Tool              | What it does                                                                                                                                          |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `list_active_work` | Lists tasks across the agent's boards, split into **active leases** (holder, whether it is you, expiry) and **open tasks** (including leases that already expired). Optional filters: `boardId`, `includeOpen`. |
+| `claim_task`      | Atomically claims a task lease (or renews your own). On conflict it returns an MCP error explaining who holds the lease and when it expires.            |
+| `release_task`    | Releases your lease so a human or another agent can claim the task. Releasing an unclaimed task is a no-op; a foreign lease returns `TASK_LOCKED`.     |
+| `send_message`    | Posts a comment on a task; it is persisted and delivered instantly over WebSockets to everyone with the task open. Allowed even when someone else holds the lease. |
+
+Errors are returned as tool results with `isError: true` and a readable message, so the agent can recover (for example, pick another open task when a lease is held).
+
+### Connect it to Claude Code
+
+A project-scoped [`.mcp.json`](./.mcp.json) is committed at the repository root. It runs `mcp/dist/index.js` through `${CLAUDE_PROJECT_DIR}` and falls back to the local API URL and demo agent token, so after building the MCP package you only need to open Claude Code in the repository and approve the `agentboard` server when prompted (or check it with `/mcp`). To use another API or token, export `AGENTBOARD_API_URL` / `AGENTBOARD_API_TOKEN` before starting Claude Code.
+
+To register it from the CLI instead:
+
+```bash
+claude mcp add agentboard \
+  --env AGENTBOARD_API_URL=http://localhost:4000 \
+  --env AGENTBOARD_API_TOKEN=agentboard-demo-agent-token \
+  -- node "$(pwd)/mcp/dist/index.js"
+```
+
+Then ask Claude Code something like:
+
+> Check the AgentBoard board, claim the next unclaimed task, tell me what you are working on, and release it when done.
+
+Claude can then call `list_active_work`, `claim_task`, `send_message` and `release_task` directly, while anyone watching the board sees the agent's lease and messages appear in real time.
+
+You can also use the server from any MCP client, or smoke-test it with the MCP Inspector:
+
+```bash
+AGENTBOARD_API_TOKEN=agentboard-demo-agent-token \
+  npx @modelcontextprotocol/inspector node mcp/dist/index.js
+```
+
 ## Project structure
 
 ```text
 agentboard/
+├── .mcp.json                   # Project-scoped Claude Code config for the MCP server
 ├── client/                     # React + TypeScript web app (Vite)
 │   ├── public/
 │   └── src/
@@ -204,6 +263,12 @@ agentboard/
 │   │   └── index.ts            # HTTP server entry point (attaches `/ws`)
 │   ├── tests/                  # Vitest + Supertest + ws integration tests
 │   └── .env.example
+├── mcp/                        # Model Context Protocol server (stdio)
+│   ├── src/
+│   │   ├── client.ts           # REST client using the agent API token
+│   │   ├── server.ts           # Tool definitions and error formatting
+│   │   └── index.ts            # Stdio entry point (agentboard-mcp)
+│   └── tests/                  # MCP protocol + tool tests
 ├── package.json                # Workspace scripts
 └── pnpm-workspace.yaml
 ```
@@ -223,7 +288,7 @@ Task ordering uses a `1000`-point position gap; moves compute a midpoint between
 
 1. **Week 1 — Solid foundation:** auth, data model, boards and tasks, drag & drop. ✅
 2. **Week 2 — Real time:** presence, per-task messaging, locks, activity log. ✅
-3. **Week 3 — MCP and delivery:** MCP server, production deploy, demo user, tests, English docs and demo GIF. In progress.
+3. **Week 3 — MCP and delivery:** MCP server ✅, production deploy, demo user, tests, English docs and demo GIF. In progress.
 
 ## License
 
