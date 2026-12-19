@@ -123,5 +123,9 @@ export type BoardEvent =
   | { type: 'column.created'; boardId: string; column: ColumnPayload }
   | { type: 'column.updated'; boardId: string; column: ColumnPayload }
   | { type: 'column.deleted'; boardId: string; columnId: string }
-  | { type: 'board.updated'; boardId: string; board: BoardDetail }
+  | {
+      type: 'board.updated';
+      boardId: string;
+      board: { id: string; name: string; description: string | null };
+    }
   | { type: 'board.deleted'; boardId: string };

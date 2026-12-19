@@ -107,7 +107,11 @@ boardsRouter.patch('/:boardId', async (req, res) => {
     where: { id: boardId },
     include: boardDetailInclude,
   });
-  publishToBoard(boardId, { type: 'board.updated', boardId, board });
+  publishToBoard(boardId, {
+    type: 'board.updated',
+    boardId,
+    board: { id: board.id, name: board.name, description: board.description },
+  });
   res.json({ board });
 });
 

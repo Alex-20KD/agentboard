@@ -46,6 +46,7 @@ model User {
   lockedTasks   Task[]         @relation("TaskLock")
   comments      Comment[]
   activities    ActivityLog[]
+  presence      RealtimePresence[]
 }
 
 model Board {
@@ -56,11 +57,12 @@ model Board {
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
-  owner      User          @relation("BoardOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  owner      User               @relation("BoardOwner", fields: [ownerId], references: [id], onDelete: Cascade)
   members    BoardMember[]
   columns    Column[]
   tasks      Task[]
   activities ActivityLog[]
+  presence   RealtimePresence[]
 }
 
 model BoardMember {
@@ -114,6 +116,7 @@ model Task {
   lockedBy   User?         @relation("TaskLock", fields: [lockedById], references: [id], onDelete: SetNull)
   comments   Comment[]
   activities ActivityLog[]
+  presence   RealtimePresence[]
 
   @@index([columnId, position])
   @@index([boardId])
@@ -148,4 +151,23 @@ model ActivityLog {
 
   @@index([boardId, createdAt])
   @@index([taskId, createdAt])
+}
+
+// Live WebSocket presence, one row per open connection on a board. Rows are
+// kept in Postgres so every API instance (for example serverless functions)
+// sees the same viewers and can expire connections from crashed instances.
+model RealtimePresence {
+  connectionId String   @id
+  boardId      String   @db.Uuid
+  userId       String   @db.Uuid
+  taskId       String?  @db.Uuid
+  updatedAt    DateTime @updatedAt
+
+  board Board @relation(fields: [boardId], references: [id], onDelete: Cascade)
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  task  Task? @relation(fields: [taskId], references: [id], onDelete: SetNull)
+
+  @@index([boardId])
+  @@index([updatedAt])
+  @@map("RealtimePresence")
 }

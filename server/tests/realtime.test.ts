@@ -1,6 +1,7 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
+import { Client as PgClient } from 'pg';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
@@ -411,6 +412,107 @@ describe('realtime WebSocket hub', () => {
       expect(presence.viewers).toHaveLength(2);
     } finally {
       await Promise.all([ownerWs.close(), agentWs.close()]);
+    }
+  });
+
+  it('fans out events and presence across instances through Postgres NOTIFY', async () => {
+    const owner = await register('Owner', 'owner@rt-bus.test');
+    const member = await register('Member', 'member@rt-bus.test');
+    const board = await createBoardAs(owner);
+    await addMember(board.id, member.id);
+    const task = await createTaskAs(owner, board.id, board.columns[0]!.id, 'Bus task');
+
+    const ownerWs = await connectWs(wsUrl, { cookie: owner.cookie });
+    const memberWs = await connectWs(wsUrl, { cookie: member.cookie });
+    const bus = new PgClient({ connectionString: process.env.DATABASE_URL });
+    await bus.connect();
+
+    try {
+      ownerWs.send({ type: 'subscribe', boardId: board.id });
+      await ownerWs.waitFor('subscribed');
+      memberWs.send({ type: 'subscribe', boardId: board.id });
+      await memberWs.waitFor('subscribed');
+      await ownerWs.waitFor('presence', (message) => message.viewers.length === 2);
+      await memberWs.waitFor('presence', (message) => message.viewers.length === 2);
+
+      // Simulate a mutation handled by another API instance: it publishes a
+      // board event with a different origin through Postgres NOTIFY.
+      const remoteEvent = {
+        type: 'task.updated',
+        boardId: board.id,
+        task: { id: task.id, boardId: board.id, columnId: task.columnId, title: 'Updated elsewhere' },
+        __origin: 'another-instance',
+      };
+      const received = await waitForRemoteEvent(() =>
+        bus.query('SELECT pg_notify($1, $2)', ['agentboard_events', JSON.stringify(remoteEvent)]),
+      );
+      async function waitForRemoteEvent(notifyFn: () => Promise<unknown>) {
+        for (let attempt = 0; attempt < 25; attempt += 1) {
+          await notifyFn();
+          try {
+            return await memberWs.waitFor(
+              'task.updated',
+              (message) => message.task.title === 'Updated elsewhere',
+              200,
+            );
+          } catch {
+            // The listener connects asynchronously on first WebSocket.
+          }
+        }
+        throw new Error('Remote event was never delivered');
+      }
+      expect(received.boardId).toBe(board.id);
+      expect(received.task.id).toBe(task.id);
+
+      // Presence from another instance: a remote connection is visible after
+      // its NOTIFY arrives, while rows older than the stale cutoff are hidden.
+      await prisma.realtimePresence.create({
+        data: {
+          connectionId: 'remote-connection',
+          boardId: board.id,
+          userId: member.id,
+          taskId: task.id,
+        },
+      });
+      await bus.query(
+        'INSERT INTO "RealtimePresence" ("connectionId", "boardId", "userId", "taskId", "updatedAt") ' +
+          "VALUES ('stale-connection', $1, $2, NULL, NOW() - INTERVAL '2 minutes')",
+        [board.id, member.id],
+      );
+
+      let remotePresence:
+        | { viewers: Array<{ connectionId: string; user: { id: string }; taskId: string | null }> }
+        | null = null;
+      for (let attempt = 0; attempt < 25 && !remotePresence; attempt += 1) {
+        await bus.query('SELECT pg_notify($1, $2)', [
+          'agentboard_presence',
+          JSON.stringify({ boardId: board.id, origin: 'another-instance' }),
+        ]);
+        try {
+          remotePresence = await ownerWs.waitFor(
+            'presence',
+            (message) =>
+              message.viewers.some((viewer) => viewer.connectionId === 'remote-connection'),
+            200,
+          );
+        } catch {
+          // Retry until the listener is connected.
+        }
+      }
+      expect(remotePresence).not.toBeNull();
+      const connectionIds = remotePresence!.viewers.map((viewer) => viewer.connectionId);
+      expect(connectionIds).toContain('remote-connection');
+      expect(connectionIds).not.toContain('stale-connection');
+      const remoteViewer = remotePresence!.viewers.find(
+        (viewer) => viewer.connectionId === 'remote-connection',
+      );
+      expect(remoteViewer).toMatchObject({ user: { id: member.id }, taskId: task.id });
+    } finally {
+      await bus.end();
+      await prisma.realtimePresence.deleteMany({
+        where: { connectionId: { in: ['remote-connection', 'stale-connection'] } },
+      });
+      await Promise.all([ownerWs.close(), memberWs.close()]);
     }
   });
 });
