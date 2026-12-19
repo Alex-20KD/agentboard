@@ -1,12 +1,21 @@
-import { hashPassword } from '../src/lib/auth.js';
+import { hashApiToken, hashPassword } from '../src/lib/auth.js';
 import { prisma } from '../src/lib/prisma.js';
 
 const DEMO_EMAIL = 'demo@agentboard.dev';
 const DEMO_PASSWORD = 'demo12345';
+const AGENT_EMAIL = 'agent@agentboard.dev';
+const DEMO_AGENT_TOKEN = process.env.DEMO_AGENT_TOKEN ?? 'agentboard-demo-agent-token';
 
 async function main() {
   const existing = await prisma.user.findUnique({ where: { email: DEMO_EMAIL } });
   if (existing) {
+    const agent = await prisma.user.findUnique({ where: { email: AGENT_EMAIL } });
+    if (agent && !agent.apiTokenHash) {
+      await prisma.user.update({
+        where: { id: agent.id },
+        data: { apiTokenHash: hashApiToken(DEMO_AGENT_TOKEN) },
+      });
+    }
     console.log('Seed already applied (demo user exists); skipping.');
     return;
   }
@@ -24,9 +33,10 @@ async function main() {
 
   const agent = await prisma.user.create({
     data: {
-      email: 'agent@agentboard.dev',
+      email: AGENT_EMAIL,
       name: 'Claude Agent',
       kind: 'AGENT',
+      apiTokenHash: hashApiToken(DEMO_AGENT_TOKEN),
     },
   });
 
@@ -60,7 +70,7 @@ async function main() {
   }
 
   const now = new Date();
-  const oneHourFromNow = new Date(now.getTime() + 60 * 60 * 1000);
+  const demoLeaseEndsAt = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
 
   const t1 = await prisma.task.create({
     data: {
@@ -113,7 +123,7 @@ async function main() {
       assigneeId: agent.id,
       lockedById: agent.id,
       lockedAt: now,
-      lockExpiresAt: oneHourFromNow,
+      lockExpiresAt: demoLeaseEndsAt,
     },
   });
 
@@ -162,6 +172,7 @@ async function main() {
   });
 
   console.log(`Seeded board "${board.name}" for ${DEMO_EMAIL} (password: ${DEMO_PASSWORD}).`);
+  console.log(`Agent "${agent.name}" API token: ${DEMO_AGENT_TOKEN}`);
 }
 
 main()

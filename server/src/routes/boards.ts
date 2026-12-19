@@ -186,6 +186,24 @@ boardsRouter.delete('/:boardId/columns/:columnId', async (req, res) => {
   });
   if (!existing) throw new AppError(404, 'COLUMN_NOT_FOUND', 'Column not found');
 
+  const now = new Date();
+  const foreignLock = await prisma.task.findFirst({
+    where: {
+      columnId,
+      lockedById: { not: null },
+      lockExpiresAt: { gt: now },
+      NOT: { lockedById: userId },
+    },
+    select: { title: true, lockedBy: { select: actorSelect } },
+  });
+  if (foreignLock) {
+    throw new AppError(
+      409,
+      'TASK_LOCKED',
+      `Column contains "${foreignLock.title}", claimed by ${foreignLock.lockedBy?.name ?? 'another actor'}`,
+    );
+  }
+
   await prisma.$transaction(async (tx) => {
     await tx.column.delete({ where: { id: columnId } });
     await logActivity(tx, {

@@ -28,7 +28,16 @@ export async function requireBoardAccess(boardId: string, userId: string): Promi
 export async function requireTaskAccess(taskId: string, userId: string) {
   const task = await prisma.task.findUnique({
     where: { id: taskId },
-    select: { id: true, boardId: true, columnId: true, title: true },
+    select: {
+      id: true,
+      boardId: true,
+      columnId: true,
+      title: true,
+      lockedById: true,
+      lockedAt: true,
+      lockExpiresAt: true,
+      lockedBy: { select: { id: true, name: true, kind: true } },
+    },
   });
 
   if (!task) {
@@ -38,3 +47,5 @@ export async function requireTaskAccess(taskId: string, userId: string) {
   await requireBoardAccess(task.boardId, userId);
   return task;
 }
+
+export type TaskAccess = Awaited<ReturnType<typeof requireTaskAccess>>;

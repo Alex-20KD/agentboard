@@ -5,6 +5,13 @@ import { logActivity } from '../lib/activity.js';
 import { requireAuth } from '../lib/auth.js';
 import { AppError } from '../lib/errors.js';
 import { actorSelect, taskInclude } from '../lib/includes.js';
+import {
+  assertUnlockedForWrite,
+  isLockedByMe,
+  leaseExpiry,
+  lockConflictError,
+  lockSelect,
+} from '../lib/locks.js';
 import { prisma } from '../lib/prisma.js';
 import {
   createCommentSchema,
@@ -54,6 +61,8 @@ tasksRouter.patch('/:taskId', async (req, res) => {
   }
 
   const task = await prisma.$transaction(async (tx) => {
+    await assertUnlockedForWrite(tx, taskId, userId);
+
     const updated = await tx.task.update({
       where: { id: taskId },
       data: {
@@ -85,6 +94,7 @@ tasksRouter.delete('/:taskId', async (req, res) => {
   const existing = await requireTaskAccess(taskId, userId);
 
   await prisma.$transaction(async (tx) => {
+    await assertUnlockedForWrite(tx, taskId, userId);
     await tx.task.delete({ where: { id: taskId } });
     await logActivity(tx, {
       boardId: existing.boardId,
@@ -117,6 +127,8 @@ tasksRouter.post('/:taskId/move', async (req, res) => {
   });
 
   const task = await prisma.$transaction(async (tx) => {
+    await assertUnlockedForWrite(tx, taskId, userId);
+
     const siblings = await tx.task.findMany({
       where: { columnId: targetColumn.id, id: { not: taskId } },
       orderBy: { position: 'asc' },
@@ -160,6 +172,106 @@ tasksRouter.post('/:taskId/move', async (req, res) => {
     });
 
     return updated;
+  });
+
+  res.json({ task });
+});
+
+// Atomically claim a task with a lease. The conditional UPDATE is the
+// concurrency primitive: only one actor can flip an unlocked/expired task to
+// their own lock; everyone else gets a 409 with the current holder.
+tasksRouter.post('/:taskId/claim', async (req, res) => {
+  const taskId = uuidSchema.parse(req.params.taskId);
+  const userId = req.user!.id;
+  const existing = await requireTaskAccess(taskId, userId);
+  const now = new Date();
+  const expiresAt = leaseExpiry(now);
+  const renewing = isLockedByMe(existing, userId, now);
+
+  const task = await prisma.$transaction(async (tx) => {
+    const updated = await tx.task.updateMany({
+      where: {
+        id: taskId,
+        OR: [
+          { lockedById: null },
+          { lockedById: userId },
+          { lockExpiresAt: null },
+          { lockExpiresAt: { lte: now } },
+        ],
+      },
+      data: { lockedById: userId, lockedAt: now, lockExpiresAt: expiresAt },
+    });
+
+    if (updated.count === 0) {
+      const holder = await tx.task.findUnique({ where: { id: taskId }, select: lockSelect });
+      if (!holder) throw new AppError(404, 'TASK_NOT_FOUND', 'Task not found');
+      throw lockConflictError(holder);
+    }
+
+    const claimed = await tx.task.findUniqueOrThrow({
+      where: { id: taskId },
+      include: taskInclude,
+    });
+
+    await logActivity(tx, {
+      boardId: existing.boardId,
+      taskId,
+      actorId: userId,
+      action: renewing ? 'task.lease_renewed' : 'task.claimed',
+      metadata: { title: claimed.title, lockExpiresAt: expiresAt.toISOString() },
+    });
+
+    return claimed;
+  });
+
+  res.json({ task });
+});
+
+// Release the caller's lease (or clear an expired one). Another actor's active
+// lease cannot be released and yields the same 409 conflict as claiming it.
+tasksRouter.post('/:taskId/release', async (req, res) => {
+  const taskId = uuidSchema.parse(req.params.taskId);
+  const userId = req.user!.id;
+  const existing = await requireTaskAccess(taskId, userId);
+  const now = new Date();
+  const releasing = isLockedByMe(existing, userId, now);
+
+  const task = await prisma.$transaction(async (tx) => {
+    const updated = await tx.task.updateMany({
+      where: {
+        id: taskId,
+        OR: [
+          { lockedById: null },
+          { lockedById: userId },
+          { lockExpiresAt: null },
+          { lockExpiresAt: { lte: now } },
+        ],
+      },
+      data: { lockedById: null, lockedAt: null, lockExpiresAt: null },
+    });
+
+    if (updated.count === 0) {
+      const holder = await tx.task.findUnique({ where: { id: taskId }, select: lockSelect });
+      if (!holder) throw new AppError(404, 'TASK_NOT_FOUND', 'Task not found');
+      throw lockConflictError(holder);
+    }
+
+    const released = await tx.task.findUniqueOrThrow({
+      where: { id: taskId },
+      include: taskInclude,
+    });
+
+    if (releasing) {
+      await logActivity(tx, {
+        boardId: existing.boardId,
+        taskId,
+        actorId: userId,
+        action: 'task.released',
+        metadata: { title: released.title },
+      });
+    }
+
+    return released;
   });
 
   res.json({ task });

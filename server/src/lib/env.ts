@@ -9,6 +9,7 @@ const envSchema = z.object({
   DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
   JWT_SECRET: z.string().min(32, 'JWT_SECRET must be at least 32 characters'),
   SESSION_TTL_DAYS: z.coerce.number().int().positive().default(7),
+  LOCK_TTL_MINUTES: z.coerce.number().int().min(1).max(1440).default(30),
 });
 
 const parsed = envSchema.safeParse(process.env);
