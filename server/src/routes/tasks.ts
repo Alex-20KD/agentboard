@@ -13,6 +13,7 @@ import {
   lockSelect,
 } from '../lib/locks.js';
 import { prisma } from '../lib/prisma.js';
+import { publishToBoard } from '../lib/realtime.js';
 import {
   createCommentSchema,
   moveTaskSchema,
@@ -85,6 +86,7 @@ tasksRouter.patch('/:taskId', async (req, res) => {
     return updated;
   });
 
+  publishToBoard(existing.boardId, { type: 'task.updated', boardId: existing.boardId, task });
   res.json({ task });
 });
 
@@ -104,6 +106,11 @@ tasksRouter.delete('/:taskId', async (req, res) => {
     });
   });
 
+  publishToBoard(existing.boardId, {
+    type: 'task.deleted',
+    boardId: existing.boardId,
+    taskId,
+  });
   res.status(204).end();
 });
 
@@ -174,6 +181,7 @@ tasksRouter.post('/:taskId/move', async (req, res) => {
     return updated;
   });
 
+  publishToBoard(existing.boardId, { type: 'task.updated', boardId: existing.boardId, task });
   res.json({ task });
 });
 
@@ -224,6 +232,7 @@ tasksRouter.post('/:taskId/claim', async (req, res) => {
     return claimed;
   });
 
+  publishToBoard(existing.boardId, { type: 'task.updated', boardId: existing.boardId, task });
   res.json({ task });
 });
 
@@ -274,6 +283,7 @@ tasksRouter.post('/:taskId/release', async (req, res) => {
     return released;
   });
 
+  publishToBoard(existing.boardId, { type: 'task.updated', boardId: existing.boardId, task });
   res.json({ task });
 });
 
@@ -283,7 +293,7 @@ tasksRouter.post('/:taskId/comments', async (req, res) => {
   const existing = await requireTaskAccess(taskId, userId);
   const { body } = createCommentSchema.parse(req.body);
 
-  const comment = await prisma.$transaction(async (tx) => {
+  const { comment, commentCount } = await prisma.$transaction(async (tx) => {
     const created = await tx.comment.create({
       data: { taskId, authorId: userId, body },
       include: { author: { select: actorSelect } },
@@ -295,8 +305,16 @@ tasksRouter.post('/:taskId/comments', async (req, res) => {
       action: 'comment.created',
       metadata: { commentId: created.id },
     });
-    return created;
+    const count = await tx.comment.count({ where: { taskId } });
+    return { comment: created, commentCount: count };
   });
 
-  res.status(201).json({ comment });
+  publishToBoard(existing.boardId, {
+    type: 'comment.created',
+    boardId: existing.boardId,
+    taskId,
+    comment,
+    commentCount,
+  });
+  res.status(201).json({ comment, commentCount });
 });

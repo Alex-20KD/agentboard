@@ -6,6 +6,7 @@ import { requireAuth } from '../lib/auth.js';
 import { AppError } from '../lib/errors.js';
 import { actorSelect, boardDetailInclude } from '../lib/includes.js';
 import { prisma } from '../lib/prisma.js';
+import { publishToBoard } from '../lib/realtime.js';
 import {
   createBoardSchema,
   createColumnSchema,
@@ -106,6 +107,7 @@ boardsRouter.patch('/:boardId', async (req, res) => {
     where: { id: boardId },
     include: boardDetailInclude,
   });
+  publishToBoard(boardId, { type: 'board.updated', boardId, board });
   res.json({ board });
 });
 
@@ -118,6 +120,7 @@ boardsRouter.delete('/:boardId', async (req, res) => {
   }
 
   await prisma.board.delete({ where: { id: boardId } });
+  publishToBoard(boardId, { type: 'board.deleted', boardId });
   res.status(204).end();
 });
 
@@ -147,6 +150,7 @@ boardsRouter.post('/:boardId/columns', async (req, res) => {
     return created;
   });
 
+  publishToBoard(boardId, { type: 'column.created', boardId, column });
   res.status(201).json({ column });
 });
 
@@ -171,6 +175,7 @@ boardsRouter.patch('/:boardId/columns/:columnId', async (req, res) => {
     return updated;
   });
 
+  publishToBoard(boardId, { type: 'column.updated', boardId, column });
   res.json({ column });
 });
 
@@ -214,6 +219,7 @@ boardsRouter.delete('/:boardId/columns/:columnId', async (req, res) => {
     });
   });
 
+  publishToBoard(boardId, { type: 'column.deleted', boardId, columnId });
   res.status(204).end();
 });
 
@@ -279,6 +285,7 @@ boardsRouter.post('/:boardId/tasks', async (req, res) => {
     return created;
   });
 
+  publishToBoard(boardId, { type: 'task.created', boardId, task });
   res.status(201).json({ task });
 });
 

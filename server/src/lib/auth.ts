@@ -70,7 +70,10 @@ export function sessionCookieOptions(): CookieOptions {
   };
 }
 
-async function resolveUserFromToken(token: string, allowApiToken: boolean): Promise<AuthUser | null> {
+export async function resolveUserFromToken(
+  token: string,
+  allowApiToken: boolean,
+): Promise<AuthUser | null> {
   const userId = await readSessionToken(token);
   if (userId) {
     return prisma.user.findUnique({
