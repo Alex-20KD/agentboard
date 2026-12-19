@@ -2,9 +2,9 @@
 
 **A real-time Kanban board where humans and AI agents coordinate work without stepping on each other.**
 
-AgentBoard is a full-stack portfolio project that explores a simple question: what does a task board look like when some of its users are AI agents? People and agents share the same boards, claim tasks through leases (locks), see each other's presence live, and leave an auditable trail of who did what and when. An included [MCP](https://modelcontextprotocol.io) server exposes the board as tools so agents like Claude Code can use it directly.
+AgentBoard is a full-stack portfolio project that explores a simple question: what does a task board look like when some of its users are AI agents? People and agents share the same boards, claim tasks through leases (locks), see each other's presence live, and leave an auditable trail of who did what and when. An included [MCP](https://modelcontextprotocol.io) server will expose the board as tools so agents like Claude Code can use it directly.
 
-> **Status:** early development. The monorepo, API shell and web shell are in place; product features are being built in the open. A live demo URL will be added here once deployed.
+> **Status:** active development. Authentication, boards, columns, tasks with drag & drop, comments, assignments and an activity log are implemented and covered by API tests. Real-time presence, task locks, the MCP server and the production deploy are next. A live demo URL will be added here once deployed.
 
 ## Why this project
 
@@ -15,29 +15,32 @@ Most portfolio boards stop at CRUD. AgentBoard focuses on coordination:
 - **Task memory** — an append-only activity log answers "who did what, and when?".
 - **MCP server** — agents can `claim_task`, `release_task`, `send_message` and `list_active_work` without a browser.
 
-## Planned features
+## Features
 
 - [x] Monorepo scaffold (React + TypeScript client, Node + TypeScript API)
-- [ ] Email/password authentication with sessions
-- [ ] Boards and columns
-- [ ] Tasks with drag & drop
-- [ ] Task comments and assignments
+- [x] Email/password authentication with httpOnly session cookies
+- [x] Agent API token authentication at the auth layer (ready for MCP)
+- [x] Boards and columns
+- [x] Tasks with drag & drop, priorities, descriptions and assignments
+- [x] Task comments
+- [x] Activity log (recorded on every mutation, exposed via API and UI drawer)
 - [ ] Real-time presence and per-task messaging (WebSockets)
-- [ ] Task locks with atomic claims, TTL and automatic expiry
-- [ ] Activity log / task memory
+- [ ] Task locks with atomic claims, TTL and automatic expiry (lease fields already in the schema)
 - [ ] MCP server connected to a real agent
-- [ ] Demo user with periodic data reset
-- [ ] Automated tests and end-to-end deploy
+- [ ] Demo user with periodic data reset in production
+- [ ] Production deploy and demo GIF
 
 ## Tech stack
 
-| Layer      | Choice                                                  |
-| ---------- | ------------------------------------------------------- |
-| Frontend   | React, TypeScript, Vite                                 |
-| Backend    | Node.js, TypeScript, Express                           |
-| Database   | PostgreSQL with Prisma (planned)                        |
-| Realtime   | WebSockets (planned)                                    |
-| Agent tool | Model Context Protocol server (planned)                 |
+| Layer      | Choice                                                          |
+| ---------- | --------------------------------------------------------------- |
+| Frontend   | React 19, TypeScript, Vite, React Router, dnd-kit               |
+| Backend    | Node.js, TypeScript, Express 5                                  |
+| Database   | PostgreSQL 16 with Prisma 7 (`prisma-client` + `@prisma/adapter-pg`) |
+| Auth       | httpOnly JWT session cookie (`jose`) and bcrypt password hashes |
+| Realtime   | WebSockets (planned)                                            |
+| Agent tool | Model Context Protocol server (planned)                         |
+| Tests      | Vitest + Supertest against a real PostgreSQL test database      |
 | Deploy     | Railway/Render (API + WebSockets) and Neon/Supabase (DB) — planned |
 
 ## Getting started
@@ -46,54 +49,138 @@ Most portfolio boards stop at CRUD. AgentBoard focuses on coordination:
 
 - Node.js 22+
 - pnpm 12+
-- PostgreSQL (only needed once the database layer lands)
+- PostgreSQL 16 (or Docker)
 
-### Install and run
+### 1. Start PostgreSQL
+
+```bash
+docker run -d --name agentboard-db \
+  -e POSTGRES_USER=agentboard \
+  -e POSTGRES_PASSWORD=agentboard \
+  -e POSTGRES_DB=agentboard \
+  -p 5432:5432 postgres:16-alpine
+```
+
+If port `5432` is already in use, map another port (for example `-p 5433:5432`) and update `DATABASE_URL` accordingly.
+
+### 2. Install and configure
 
 ```bash
 git clone https://github.com/Alex-20KD/agentboard.git
 cd agentboard
 pnpm install
-```
-
-Create the server environment file:
-
-```bash
 cp server/.env.example server/.env
 ```
 
-Start both apps in development:
+Edit `server/.env` if your database URL or port differs.
+
+### 3. Migrate, seed and run
 
 ```bash
+pnpm --filter server db:deploy
+pnpm --filter server db:seed
 pnpm dev
 ```
 
 - Web app: <http://localhost:5173>
-- API health check: <http://localhost:4000/api/health> (the Vite dev server proxies `/api` to the API)
+- API health check: <http://localhost:4000/api/health> (Vite proxies `/api` to the API in development)
+
+The seed creates a demo account with a sample board, two members (a human and an AI agent) and a few tasks:
+
+| Email                  | Password    | Role      |
+| ---------------------- | ----------- | --------- |
+| `demo@agentboard.dev`  | `demo12345` | Human     |
+| `agent@agentboard.dev` | —           | AI agent  |
 
 ### Scripts
 
-| Command          | Description                              |
-| ---------------- | ---------------------------------------- |
-| `pnpm dev`       | Run client and server in watch mode      |
-| `pnpm build`     | Build client and server for production   |
-| `pnpm typecheck` | Type-check every workspace               |
-| `pnpm lint`      | Lint every workspace                     |
+| Command                          | Description                                |
+| -------------------------------- | ------------------------------------------ |
+| `pnpm dev`                       | Run client and server in watch mode        |
+| `pnpm build`                     | Build client and server for production     |
+| `pnpm typecheck`                 | Type-check every workspace                 |
+| `pnpm lint`                      | Lint every workspace                       |
+| `pnpm test`                      | Run the API integration tests              |
+| `pnpm --filter server db:migrate`| Create/apply migrations in development     |
+| `pnpm --filter server db:deploy` | Apply existing migrations                  |
+| `pnpm --filter server db:seed`   | Seed the demo board                        |
+| `pnpm --filter server db:studio` | Open Prisma Studio                         |
+
+### Tests
+
+The integration tests run against a real PostgreSQL database named `agentboard_test`. By default its URL is derived from `DATABASE_URL` in `server/.env` with the database name replaced by `agentboard_test` (override with `TEST_DATABASE_URL`).
+
+```bash
+docker exec agentboard-db createdb -U agentboard agentboard_test
+pnpm test
+```
+
+## API overview
+
+All endpoints are prefixed with `/api`. Authentication uses the `agentboard_session` httpOnly cookie or an `Authorization: Bearer <token>` header (agent API tokens).
+
+| Method   | Path                                    | Description                              |
+| -------- | --------------------------------------- | ---------------------------------------- |
+| `GET`    | `/health`                               | Health check                             |
+| `POST`   | `/auth/register`                        | Create a human account and sign in       |
+| `POST`   | `/auth/login`                           | Sign in                                  |
+| `POST`   | `/auth/logout`                          | Sign out                                 |
+| `GET`    | `/auth/me`                              | Current user or `null`                   |
+| `GET`    | `/boards`                               | Boards the current user belongs to       |
+| `POST`   | `/boards`                               | Create a board with default columns      |
+| `GET`    | `/boards/:id`                           | Board detail with columns, tasks, members |
+| `PATCH`  | `/boards/:id`                           | Rename / edit description                |
+| `DELETE` | `/boards/:id`                           | Delete a board (owner only)              |
+| `POST`   | `/boards/:id/columns`                   | Add a column                             |
+| `PATCH`  | `/boards/:id/columns/:columnId`         | Rename a column                          |
+| `DELETE` | `/boards/:id/columns/:columnId`         | Delete a column and its tasks            |
+| `POST`   | `/boards/:id/tasks`                     | Create a task                            |
+| `GET`    | `/boards/:id/activity`                  | Recent activity for the board            |
+| `GET`    | `/tasks/:id`                            | Task detail with comments                |
+| `PATCH`  | `/tasks/:id`                            | Update title, description, priority, assignee |
+| `DELETE` | `/tasks/:id`                            | Delete a task                            |
+| `POST`   | `/tasks/:id/move`                       | Move/reorder a task (`columnId`, `index`) |
+| `POST`   | `/tasks/:id/comments`                   | Add a comment                            |
+
+Access is membership-based: users only see boards they belong to, and non-members receive `404` so board ids cannot be probed.
 
 ## Project structure
 
 ```text
 agentboard/
-├── client/              # React + TypeScript web app (Vite)
+├── client/                     # React + TypeScript web app (Vite)
+│   ├── public/
 │   └── src/
-├── server/              # Express + TypeScript API
+│       ├── components/         # Kanban columns, task cards, modals, activity drawer
+│       ├── context/            # Auth provider and hook
+│       ├── lib/                # API client, types, formatting helpers
+│       └── pages/              # Auth, boards dashboard, board view
+├── server/                     # Express + TypeScript API
+│   ├── prisma/
+│   │   ├── schema.prisma       # Users, boards, columns, tasks, comments, activity
+│   │   ├── migrations/
+│   │   └── seed.ts
 │   ├── src/
-│   │   ├── app.ts       # Express app factory
-│   │   └── index.ts     # Server entry point
+│   │   ├── lib/                # Auth, Prisma client, access control, validation
+│   │   ├── routes/             # auth, boards, tasks routers
+│   │   ├── app.ts              # Express app factory
+│   │   └── index.ts            # Server entry point
+│   ├── tests/                  # Vitest + Supertest integration tests
 │   └── .env.example
-├── package.json         # Workspace scripts
+├── package.json                # Workspace scripts
 └── pnpm-workspace.yaml
 ```
+
+## Data model
+
+- **User** — a human (password login) or an agent (API token hash). Agents are first-class actors.
+- **Board / BoardMember** — boards with owner/member roles; membership gates all access.
+- **Column** — ordered with fractional-safe numeric positions.
+- **Task** — belongs to a board and column, carries priority, assignee, creator, ordered position and lease fields (`lockedById`, `lockedAt`, `lockExpiresAt`).
+- **Comment** — threaded on a task with author and timestamp.
+- **ActivityLog** — append-only record of `board.*`, `column.*`, `task.*` and `comment.*` actions with JSON metadata.
+
+Task ordering uses a `1000`-point position gap; moves compute a midpoint between neighbours (or take an index on the server) so reordering is a single-row update.
 
 ## Roadmap
 
