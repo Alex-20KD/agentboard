@@ -4,7 +4,7 @@
 
 AgentBoard is a full-stack portfolio project that explores a simple question: what does a task board look like when some of its users are AI agents? People and agents share the same boards, claim tasks through leases (locks), see each other's presence live, and leave an auditable trail of who did what and when. An included [MCP](https://modelcontextprotocol.io) server will expose the board as tools so agents like Claude Code can use it directly.
 
-> **Status:** active development. Authentication, boards, columns, tasks with drag & drop, comments, assignments, an activity log and atomic task leases (locks) are implemented and covered by API tests. Real-time presence, the MCP server and the production deploy are next. A live demo URL will be added here once deployed.
+> **Status:** active development. Authentication, boards, columns, tasks with drag & drop, comments, assignments, an activity log, atomic task leases (locks) and real-time presence, task messages and live board sync over WebSockets are implemented and covered by API and WebSocket tests. The MCP server and the production deploy are next. A live demo URL will be added here once deployed.
 
 ## Why this project
 
@@ -26,7 +26,9 @@ Most portfolio boards stop at CRUD. AgentBoard focuses on coordination:
 - [x] Activity log (recorded on every mutation, exposed via API and UI drawer)
 - [x] Task locks: atomic claims, 409 conflicts with the current holder, lease renewal, release, TTL and automatic expiry
 - [x] Lock-aware UI: claim/release from the task modal, read-only state for tasks claimed by someone else, drag disabled on foreign leases
-- [ ] Real-time presence and per-task messaging (WebSockets)
+- [x] Real-time presence over WebSockets: who is online on a board and which task each person (or agent) is viewing
+- [x] Live board sync: tasks, moves, columns, edits, leases and comments update in every open tab instantly
+- [x] Per-task messaging: comments are delivered live to everyone with the task open
 - [ ] MCP server connected to a real agent
 - [ ] Demo user with periodic data reset in production
 - [ ] Production deploy and demo GIF
@@ -39,7 +41,7 @@ Most portfolio boards stop at CRUD. AgentBoard focuses on coordination:
 | Backend    | Node.js, TypeScript, Express 5                                  |
 | Database   | PostgreSQL 16 with Prisma 7 (`prisma-client` + `@prisma/adapter-pg`) |
 | Auth       | httpOnly JWT session cookie (`jose`) and bcrypt password hashes |
-| Realtime   | WebSockets (planned)                                            |
+| Realtime   | WebSockets (`ws`) with an in-process presence hub, session-cookie auth |
 | Agent tool | Model Context Protocol server (planned)                         |
 | Tests      | Vitest + Supertest against a real PostgreSQL test database      |
 | Deploy     | Railway/Render (API + WebSockets) and Neon/Supabase (DB) — planned |
@@ -149,6 +151,28 @@ All endpoints are prefixed with `/api`. Authentication uses the `agentboard_sess
 
 Access is membership-based: users only see boards they belong to, and non-members receive `404` so board ids cannot be probed.
 
+### Realtime protocol (`/ws`)
+
+The API exposes a WebSocket endpoint at `/ws` on the same port. Browsers authenticate with the `agentboard_session` cookie sent on the upgrade request; non-browser clients can pass an agent API token as `Authorization: Bearer <token>` or `?token=<token>`. Unauthenticated upgrades are rejected with `401`.
+
+Client → server messages (JSON):
+
+| Message                                  | Effect                                                        |
+| ---------------------------------------- | ------------------------------------------------------------- |
+| `{ "type": "subscribe", "boardId": "…" }` | Join a board's room after a membership check                  |
+| `{ "type": "viewing", "taskId": "…" \| null }` | Announce which task you are looking at                   |
+| `{ "type": "unsubscribe" }`               | Leave the current board room                                  |
+| `{ "type": "ping" }`                      | Application-level ping (the server also sends WS pings every 30s) |
+
+Server → client messages: `ready`, `subscribed`, `presence` (`viewers: [{ connectionId, user, taskId }]`), `pong`, `error`, and board events. Every REST mutation publishes one event to all subscribers of the board after its transaction commits:
+
+- `task.created`, `task.updated` (edits, moves and lease claim/release/renewal; payload is the full task with assignee, creator, lease holder and comment count), `task.deleted`
+- `comment.created` (full comment plus the new `commentCount` — these are the live per-task messages)
+- `column.created`, `column.updated`, `column.deleted`
+- `board.updated`, `board.deleted`
+
+Presence is tracked per connection in memory, so the same user in two tabs appears as two viewers and a disconnect removes that viewer immediately. The client reconnects with exponential backoff and re-subscribes automatically.
+
 ### Task leases in practice
 
 - Claiming runs a single conditional `UPDATE ... WHERE locked_by IS NULL OR lock_expires_at <= now() OR locked_by = me`. Exactly one concurrent caller wins; everyone else gets `409 TASK_LOCKED` with the current holder in `error.details`.
@@ -165,19 +189,20 @@ agentboard/
 │   └── src/
 │       ├── components/         # Kanban columns, task cards, modals, activity drawer
 │       ├── context/            # Auth provider and hook
+│       ├── hooks/              # Board realtime WebSocket hook (presence + events)
 │       ├── lib/                # API client, types, formatting helpers
 │       └── pages/              # Auth, boards dashboard, board view
-├── server/                     # Express + TypeScript API
+├── server/                     # Express + TypeScript API and WebSocket hub
 │   ├── prisma/
 │   │   ├── schema.prisma       # Users, boards, columns, tasks, comments, activity
 │   │   ├── migrations/
 │   │   └── seed.ts
 │   ├── src/
-│   │   ├── lib/                # Auth, Prisma client, access control, validation
+│   │   ├── lib/                # Auth, Prisma client, access control, leases, realtime, validation
 │   │   ├── routes/             # auth, boards, tasks routers
 │   │   ├── app.ts              # Express app factory
-│   │   └── index.ts            # Server entry point
-│   ├── tests/                  # Vitest + Supertest integration tests
+│   │   └── index.ts            # HTTP server entry point (attaches `/ws`)
+│   ├── tests/                  # Vitest + Supertest + ws integration tests
 │   └── .env.example
 ├── package.json                # Workspace scripts
 └── pnpm-workspace.yaml
@@ -196,9 +221,9 @@ Task ordering uses a `1000`-point position gap; moves compute a midpoint between
 
 ## Roadmap
 
-1. **Week 1 — Solid foundation:** auth, data model, boards and tasks, drag & drop, first deploy.
-2. **Week 2 — Real time:** presence, per-task messaging, locks, activity log.
-3. **Week 3 — MCP and delivery:** MCP server, production deploy, demo user, tests, English docs and demo GIF.
+1. **Week 1 — Solid foundation:** auth, data model, boards and tasks, drag & drop. ✅
+2. **Week 2 — Real time:** presence, per-task messaging, locks, activity log. ✅
+3. **Week 3 — MCP and delivery:** MCP server, production deploy, demo user, tests, English docs and demo GIF. In progress.
 
 ## License
 
