@@ -1,16 +1,30 @@
+import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import express from 'express';
+
+import { authenticate } from './lib/auth.js';
+import { env } from './lib/env.js';
+import { errorHandler, notFoundHandler } from './lib/errors.js';
+import { authRouter } from './routes/auth.js';
+import { boardsRouter } from './routes/boards.js';
+import { tasksRouter } from './routes/tasks.js';
 
 export function createApp() {
   const app = express();
 
+  if (env.NODE_ENV === 'production') {
+    app.set('trust proxy', 1);
+  }
+
   app.use(
     cors({
-      origin: process.env.CLIENT_ORIGIN ?? 'http://localhost:5173',
+      origin: env.CLIENT_ORIGIN,
       credentials: true,
     }),
   );
   app.use(express.json());
+  app.use(cookieParser());
+  app.use(authenticate);
 
   app.get('/api/health', (_req, res) => {
     res.json({
@@ -19,6 +33,13 @@ export function createApp() {
       timestamp: new Date().toISOString(),
     });
   });
+
+  app.use('/api/auth', authRouter);
+  app.use('/api/boards', boardsRouter);
+  app.use('/api/tasks', tasksRouter);
+
+  app.use(notFoundHandler);
+  app.use(errorHandler);
 
   return app;
 }
