@@ -12,7 +12,7 @@ import {
   type DragStartEvent,
 } from '@dnd-kit/core';
 import { sortableKeyboardCoordinates } from '@dnd-kit/sortable';
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link, useParams } from 'react-router-dom';
 
 import { ActivityPanel } from '../components/ActivityPanel';
@@ -23,8 +23,11 @@ import { TaskCard } from '../components/TaskCard';
 import { TaskModal } from '../components/TaskModal';
 import { TopBar } from '../components/TopBar';
 import { useAuth } from '../context/auth-context';
+import { useBoardRealtime } from '../hooks/useBoardRealtime';
 import { api, errorMessage } from '../lib/api';
-import type { BoardDetail, Task } from '../lib/types';
+import type { BoardDetail, BoardEvent, PresenceViewer, Task } from '../lib/types';
+
+const EMPTY_VIEWERS: PresenceViewer[] = [];
 
 function findTask(board: BoardDetail, taskId: string): Task | undefined {
   for (const column of board.columns) {
@@ -34,16 +37,33 @@ function findTask(board: BoardDetail, taskId: string): Task | undefined {
   return undefined;
 }
 
-function replaceTask(board: BoardDetail, updated: Task): BoardDetail {
-  return {
-    ...board,
-    columns: board.columns.map((column) => ({
-      ...column,
-      tasks: column.tasks.map((task) =>
-        task.id === updated.id ? { ...updated, columnId: task.columnId } : task,
-      ),
-    })),
-  };
+function removeTaskFromBoard(board: BoardDetail, taskId: string): BoardDetail {
+  let changed = false;
+  const columns = board.columns.map((column) => {
+    if (!column.tasks.some((task) => task.id === taskId)) return column;
+    changed = true;
+    return { ...column, tasks: column.tasks.filter((task) => task.id !== taskId) };
+  });
+  return changed ? { ...board, columns } : board;
+}
+
+/**
+ * Idempotent insert-or-update for a task received from the API or realtime
+ * channel. The task is placed in its own column and sorted by position so
+ * drag-and-drop moves broadcast by other clients converge with local state.
+ */
+function upsertTask(board: BoardDetail, incoming: Task): BoardDetail {
+  const targetIndex = board.columns.findIndex((column) => column.id === incoming.columnId);
+  if (targetIndex === -1) return removeTaskFromBoard(board, incoming.id);
+
+  const columns = board.columns.map((column) => ({
+    ...column,
+    tasks: column.tasks.filter((task) => task.id !== incoming.id),
+  }));
+  const target = columns[targetIndex]!;
+  const tasks = [...target.tasks, incoming].sort((a, b) => a.position - b.position);
+  columns[targetIndex] = { ...target, tasks };
+  return { ...board, columns };
 }
 
 function moveTaskLocally(
@@ -104,6 +124,7 @@ export function BoardPage() {
   const [actionError, setActionError] = useState<string | null>(null);
 
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [taskSync, setTaskSync] = useState<{ taskId: string; version: number } | null>(null);
   const [activityOpen, setActivityOpen] = useState(false);
   const [activityVersion, setActivityVersion] = useState(0);
 
@@ -116,6 +137,137 @@ export function BoardPage() {
   const suppressClickRef = useRef(false);
 
   const bumpActivity = useCallback(() => setActivityVersion((version) => version + 1), []);
+
+  // Signals the open task modal to re-fetch when a realtime event touches it.
+  const syncTask = useCallback((taskId: string) => {
+    setTaskSync((prev) => ({ taskId, version: (prev?.version ?? 0) + 1 }));
+  }, []);
+
+  const handleRealtimeEvent = useCallback(
+    (event: BoardEvent) => {
+      if (!boardId || event.boardId !== boardId) return;
+
+      switch (event.type) {
+        case 'task.created':
+        case 'task.updated':
+          setBoard((prev) => (prev ? upsertTask(prev, event.task) : prev));
+          syncTask(event.task.id);
+          bumpActivity();
+          break;
+        case 'task.deleted':
+          setBoard((prev) => (prev ? removeTaskFromBoard(prev, event.taskId) : prev));
+          bumpActivity();
+          break;
+        case 'comment.created':
+          setBoard((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  columns: prev.columns.map((column) => ({
+                    ...column,
+                    tasks: column.tasks.map((task) =>
+                      task.id === event.taskId
+                        ? {
+                            ...task,
+                            _count: { ...task._count, comments: event.commentCount },
+                          }
+                        : task,
+                    ),
+                  })),
+                }
+              : prev,
+          );
+          syncTask(event.taskId);
+          bumpActivity();
+          break;
+        case 'column.created':
+          setBoard((prev) => {
+            if (!prev || prev.columns.some((column) => column.id === event.column.id)) return prev;
+            const columns = [...prev.columns, { ...event.column, tasks: [] }].sort(
+              (a, b) => a.position - b.position,
+            );
+            return { ...prev, columns };
+          });
+          bumpActivity();
+          break;
+        case 'column.updated':
+          setBoard((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  columns: prev.columns.map((column) =>
+                    column.id === event.column.id
+                      ? {
+                          ...column,
+                          name: event.column.name,
+                          position: event.column.position,
+                        }
+                      : column,
+                  ),
+                }
+              : prev,
+          );
+          bumpActivity();
+          break;
+        case 'column.deleted':
+          setBoard((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  columns: prev.columns.filter((column) => column.id !== event.columnId),
+                }
+              : prev,
+          );
+          bumpActivity();
+          break;
+        case 'board.updated':
+          setBoard((prev) =>
+            prev
+              ? { ...prev, name: event.board.name, description: event.board.description }
+              : prev,
+          );
+          bumpActivity();
+          break;
+        case 'board.deleted':
+          setBoard(null);
+          setError('This board was deleted.');
+          setLoading(false);
+          break;
+      }
+    },
+    [boardId, bumpActivity, syncTask],
+  );
+
+  const {
+    status: realtimeStatus,
+    presence,
+    setViewingTask,
+  } = useBoardRealtime(boardId, handleRealtimeEvent);
+
+  const { viewersByTask, onlineUserIds } = useMemo(() => {
+    const map = new Map<string, PresenceViewer[]>();
+    const online = new Set<string>();
+    for (const viewer of presence) {
+      online.add(viewer.user.id);
+      if (!viewer.taskId) continue;
+      const list = map.get(viewer.taskId) ?? [];
+      list.push(viewer);
+      map.set(viewer.taskId, list);
+    }
+    return { viewersByTask: map, onlineUserIds: online };
+  }, [presence]);
+
+  useEffect(() => {
+    setViewingTask(selectedTaskId);
+  }, [selectedTaskId, setViewingTask]);
+
+  // Close the task modal if the task disappears (remote delete or column delete).
+  useEffect(() => {
+    if (!board || !selectedTaskId) return;
+    if (!findTask(board, selectedTaskId)) {
+      setSelectedTaskId(null);
+    }
+  }, [board, selectedTaskId]);
 
   const loadBoard = useCallback(async () => {
     if (!boardId) return;
@@ -134,6 +286,8 @@ export function BoardPage() {
     setLoading(true);
     setBoard(null);
     setError(null);
+    setSelectedTaskId(null);
+    setTaskSync(null);
     void loadBoard();
   }, [loadBoard]);
 
@@ -156,18 +310,7 @@ export function BoardPage() {
       method: 'POST',
       json: { columnId, title },
     });
-    setBoard((prev) =>
-      prev
-        ? {
-            ...prev,
-            columns: prev.columns.map((column) =>
-              column.id === columnId
-                ? { ...column, tasks: [...column.tasks, res.task] }
-                : column,
-            ),
-          }
-        : prev,
-    );
+    setBoard((prev) => (prev ? upsertTask(prev, res.task) : prev));
     bumpActivity();
   };
 
@@ -230,27 +373,17 @@ export function BoardPage() {
   };
 
   const handleTaskUpdated = (updated: Task) => {
-    setBoard((prev) => (prev ? replaceTask(prev, updated) : prev));
+    setBoard((prev) => (prev ? upsertTask(prev, updated) : prev));
     bumpActivity();
   };
 
   const handleTaskDeleted = (taskId: string) => {
-    setBoard((prev) =>
-      prev
-        ? {
-            ...prev,
-            columns: prev.columns.map((column) => ({
-              ...column,
-              tasks: column.tasks.filter((task) => task.id !== taskId),
-            })),
-          }
-        : prev,
-    );
+    setBoard((prev) => (prev ? removeTaskFromBoard(prev, taskId) : prev));
     setSelectedTaskId(null);
     bumpActivity();
   };
 
-  const handleCommentAdded = (taskId: string) => {
+  const handleCommentAdded = (taskId: string, commentCount: number) => {
     setBoard((prev) =>
       prev
         ? {
@@ -258,9 +391,7 @@ export function BoardPage() {
             columns: prev.columns.map((column) => ({
               ...column,
               tasks: column.tasks.map((task) =>
-                task.id === taskId
-                  ? { ...task, _count: { ...task._count, comments: task._count.comments + 1 } }
-                  : task,
+                task.id === taskId ? { ...task, _count: { ...task._count, comments: commentCount } } : task,
               ),
             })),
           }
@@ -339,7 +470,7 @@ export function BoardPage() {
       json: { columnId: targetColumnId, index },
     })
       .then((res) => {
-        setBoard((prev) => (prev ? replaceTask(prev, res.task) : prev));
+        setBoard((prev) => (prev ? upsertTask(prev, res.task) : prev));
         bumpActivity();
       })
       .catch((err) => {
@@ -378,14 +509,37 @@ export function BoardPage() {
 
         {board && (
           <div className="board-subbar-right">
+            <div className="realtime-meta">
+              <span
+                className={`live-status is-${realtimeStatus}`}
+                title={
+                  realtimeStatus === 'live'
+                    ? 'Realtime connected'
+                    : 'Realtime connection in progress'
+                }
+              >
+                <span className="live-dot" aria-hidden="true" />
+                {realtimeStatus === 'live'
+                  ? 'Live'
+                  : realtimeStatus === 'connecting'
+                    ? 'Connecting…'
+                    : 'Reconnecting…'}
+              </span>
+              {realtimeStatus === 'live' && onlineUserIds.size > 0 && (
+                <span className="online-count">
+                  {onlineUserIds.size} online
+                </span>
+              )}
+            </div>
             <div className="member-stack" aria-label="Board members">
               {board.members.slice(0, 5).map((member) => (
-                <Avatar
+                <span
                   key={member.userId}
-                  name={member.user.name}
-                  kind={member.user.kind}
-                  size="sm"
-                />
+                  className={`member-presence${onlineUserIds.has(member.userId) ? ' is-online' : ''}`}
+                  title={`${member.user.name}${onlineUserIds.has(member.userId) ? ' · online' : ' · offline'}`}
+                >
+                  <Avatar name={member.user.name} kind={member.user.kind} size="sm" />
+                </span>
               ))}
               {board.members.length > 5 && (
                 <span className="member-more">+{board.members.length - 5}</span>
@@ -448,6 +602,7 @@ export function BoardPage() {
               <KanbanColumn
                 key={column.id}
                 column={column}
+                viewersByTask={viewersByTask}
                 onAddTask={handleAddTask}
                 onOpenTask={openTask}
                 onRenameColumn={handleRenameColumn}
@@ -518,6 +673,8 @@ export function BoardPage() {
         <TaskModal
           taskId={selectedTaskId}
           board={board}
+          viewers={viewersByTask.get(selectedTaskId) ?? EMPTY_VIEWERS}
+          syncVersion={taskSync?.taskId === selectedTaskId ? taskSync.version : 0}
           onClose={() => setSelectedTaskId(null)}
           onTaskUpdated={handleTaskUpdated}
           onTaskDeleted={handleTaskDeleted}

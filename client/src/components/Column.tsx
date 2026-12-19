@@ -5,16 +5,20 @@ import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 
 
 import { useAuth } from '../context/auth-context';
 import { isLockActive } from '../lib/format';
-import type { Column as ColumnType, Task } from '../lib/types';
+import type { Column as ColumnType, PresenceViewer, Task } from '../lib/types';
 import { CheckIcon, PencilIcon, PlusIcon, TrashIcon, XIcon } from './Icons';
 import { TaskCard } from './TaskCard';
 
+const NO_VIEWERS: PresenceViewer[] = [];
+
 function SortableTaskCard({
   task,
+  viewers,
   onOpen,
   currentUserId,
 }: {
   task: Task;
+  viewers: PresenceViewer[];
   onOpen: (taskId: string) => void;
   currentUserId: string | undefined;
 }) {
@@ -39,13 +43,14 @@ function SortableTaskCard({
       title={lockedByOther ? 'Claimed by someone else — open the task for details' : undefined}
       {...dragProps}
     >
-      <TaskCard task={task} onClick={() => onOpen(task.id)} />
+      <TaskCard task={task} viewers={viewers} onClick={() => onOpen(task.id)} />
     </div>
   );
 }
 
 interface ColumnProps {
   column: ColumnType;
+  viewersByTask: Map<string, PresenceViewer[]>;
   onAddTask: (columnId: string, title: string) => Promise<void>;
   onOpenTask: (taskId: string) => void;
   onRenameColumn: (columnId: string, name: string) => Promise<void>;
@@ -54,6 +59,7 @@ interface ColumnProps {
 
 export function KanbanColumn({
   column,
+  viewersByTask,
   onAddTask,
   onOpenTask,
   onRenameColumn,
@@ -222,6 +228,7 @@ export function KanbanColumn({
             <SortableTaskCard
               key={task.id}
               task={task}
+              viewers={viewersByTask.get(task.id) ?? NO_VIEWERS}
               onOpen={onOpenTask}
               currentUserId={user?.id}
             />

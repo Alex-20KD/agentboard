@@ -1,16 +1,20 @@
 import { isLockActive, PRIORITY_LABELS } from '../lib/format';
-import type { Task } from '../lib/types';
+import type { PresenceViewer, Task } from '../lib/types';
 import { Avatar } from './Avatar';
 import { LockIcon, MessageIcon, UserIcon } from './Icons';
 
 interface TaskCardProps {
   task: Task;
+  viewers?: PresenceViewer[];
   onClick?: () => void;
   dragging?: boolean;
 }
 
-export function TaskCard({ task, onClick, dragging = false }: TaskCardProps) {
+export function TaskCard({ task, viewers = [], onClick, dragging = false }: TaskCardProps) {
   const locked = task.lockedBy && isLockActive(task.lockExpiresAt);
+  const uniqueViewers = viewers.filter(
+    (viewer, index) => viewers.findIndex((other) => other.user.id === viewer.user.id) === index,
+  );
 
   return (
     <article
@@ -22,12 +26,33 @@ export function TaskCard({ task, onClick, dragging = false }: TaskCardProps) {
         <span className={`priority priority-${task.priority.toLowerCase()}`}>
           {PRIORITY_LABELS[task.priority]}
         </span>
-        {locked && task.lockedBy && (
-          <span className="lock-pill" title={`Claimed by ${task.lockedBy.name}`}>
-            <LockIcon size={11} />
-            {task.lockedBy.name}
-          </span>
-        )}
+        <div className="task-card-signals">
+          {uniqueViewers.length > 0 && (
+            <span
+              className="task-viewers"
+              title={`Viewing now: ${uniqueViewers.map((viewer) => viewer.user.name).join(', ')}`}
+              aria-label={`${uniqueViewers.length} viewing now`}
+            >
+              {uniqueViewers.slice(0, 3).map((viewer) => (
+                <Avatar
+                  key={viewer.connectionId}
+                  name={viewer.user.name}
+                  kind={viewer.user.kind}
+                  size="xs"
+                />
+              ))}
+              {uniqueViewers.length > 3 && (
+                <span className="viewer-more">+{uniqueViewers.length - 3}</span>
+              )}
+            </span>
+          )}
+          {locked && task.lockedBy && (
+            <span className="lock-pill" title={`Claimed by ${task.lockedBy.name}`}>
+              <LockIcon size={11} />
+              {task.lockedBy.name}
+            </span>
+          )}
+        </div>
       </div>
 
       <h3 className="task-card-title">{task.title}</h3>

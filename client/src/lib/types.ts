@@ -100,3 +100,28 @@ export interface Activity {
   actor: Actor;
   task: { id: string; title: string } | null;
 }
+
+export interface PresenceViewer {
+  connectionId: string;
+  user: Actor;
+  taskId: string | null;
+}
+
+export type ColumnPayload = Omit<Column, 'tasks'>;
+
+export type BoardEvent =
+  | { type: 'task.created'; boardId: string; task: Task }
+  | { type: 'task.updated'; boardId: string; task: Task }
+  | { type: 'task.deleted'; boardId: string; taskId: string }
+  | {
+      type: 'comment.created';
+      boardId: string;
+      taskId: string;
+      comment: Comment;
+      commentCount: number;
+    }
+  | { type: 'column.created'; boardId: string; column: ColumnPayload }
+  | { type: 'column.updated'; boardId: string; column: ColumnPayload }
+  | { type: 'column.deleted'; boardId: string; columnId: string }
+  | { type: 'board.updated'; boardId: string; board: BoardDetail }
+  | { type: 'board.deleted'; boardId: string };

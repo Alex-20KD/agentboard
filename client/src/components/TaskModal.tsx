@@ -1,9 +1,16 @@
-import { useEffect, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 
 import { useAuth } from '../context/auth-context';
 import { api, ApiError, errorMessage } from '../lib/api';
 import { formatDateTime, isLockActive, PRIORITY_LABELS, PRIORITY_ORDER, timeAgo } from '../lib/format';
-import type { BoardDetail, Comment, Priority, Task, TaskDetail } from '../lib/types';
+import type {
+  BoardDetail,
+  Comment,
+  PresenceViewer,
+  Priority,
+  Task,
+  TaskDetail,
+} from '../lib/types';
 import { Avatar } from './Avatar';
 import { AlertIcon, LockIcon, SendIcon, TrashIcon } from './Icons';
 import { Modal } from './Modal';
@@ -11,10 +18,12 @@ import { Modal } from './Modal';
 interface TaskModalProps {
   taskId: string;
   board: BoardDetail;
+  viewers: PresenceViewer[];
+  syncVersion: number;
   onClose: () => void;
   onTaskUpdated: (task: Task) => void;
   onTaskDeleted: (taskId: string) => void;
-  onCommentAdded: (taskId: string) => void;
+  onCommentAdded: (taskId: string, commentCount: number) => void;
 }
 
 interface FormState {
@@ -24,9 +33,29 @@ interface FormState {
   assigneeId: string;
 }
 
+function formFromTask(task: Task): FormState {
+  return {
+    title: task.title,
+    description: task.description ?? '',
+    priority: task.priority,
+    assigneeId: task.assigneeId ?? '',
+  };
+}
+
+function isFormDirty(form: FormState, detail: TaskDetail): boolean {
+  return (
+    form.title.trim() !== detail.title ||
+    form.description.trim() !== (detail.description ?? '') ||
+    form.priority !== detail.priority ||
+    form.assigneeId !== (detail.assigneeId ?? '')
+  );
+}
+
 export function TaskModal({
   taskId,
   board,
+  viewers,
+  syncVersion,
   onClose,
   onTaskUpdated,
   onTaskDeleted,
@@ -49,6 +78,15 @@ export function TaskModal({
   const [postingComment, setPostingComment] = useState(false);
   const [commentError, setCommentError] = useState<string | null>(null);
 
+  const detailRef = useRef<TaskDetail | null>(null);
+  const onTaskUpdatedRef = useRef(onTaskUpdated);
+  useEffect(() => {
+    detailRef.current = detail;
+  }, [detail]);
+  useEffect(() => {
+    onTaskUpdatedRef.current = onTaskUpdated;
+  }, [onTaskUpdated]);
+
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
@@ -66,13 +104,9 @@ export function TaskModal({
       .then((res) => {
         if (cancelled) return;
         const task = res.task;
+        detailRef.current = task;
         setDetail(task);
-        setForm({
-          title: task.title,
-          description: task.description ?? '',
-          priority: task.priority,
-          assigneeId: task.assigneeId ?? '',
-        });
+        setForm(formFromTask(task));
       })
       .catch((err) => {
         if (!cancelled) setLoadError(errorMessage(err));
@@ -86,25 +120,59 @@ export function TaskModal({
     };
   }, [taskId]);
 
+  // Realtime events for the open task bump `syncVersion`. Re-fetch the
+  // authoritative row (task fields, lease, comments) without discarding text
+  // the user is in the middle of editing.
+  useEffect(() => {
+    if (syncVersion === 0) return;
+    let cancelled = false;
+
+    api<{ task: TaskDetail }>(`/api/tasks/${taskId}`)
+      .then((res) => {
+        if (cancelled) return;
+        const fresh = res.task;
+        const previous = detailRef.current;
+        setForm((prevForm) => {
+          if (!prevForm || !previous) return prevForm;
+          return isFormDirty(prevForm, previous) ? prevForm : formFromTask(fresh);
+        });
+        detailRef.current = fresh;
+        setDetail(fresh);
+        onTaskUpdatedRef.current(fresh);
+      })
+      .catch(() => {
+        // A 404 means the task was deleted; the board closes the modal.
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [syncVersion, taskId]);
+
   const activeLock =
     detail && detail.lockedBy && isLockActive(detail.lockExpiresAt)
       ? { by: detail.lockedBy, mine: detail.lockedById === user?.id }
       : null;
   const lockedByOther = activeLock !== null && !activeLock.mine;
 
-  const dirty =
-    detail !== null &&
-    form !== null &&
-    (form.title.trim() !== detail.title ||
-      form.description.trim() !== (detail.description ?? '') ||
-      form.priority !== detail.priority ||
-      form.assigneeId !== (detail.assigneeId ?? ''));
+  const dirty = detail !== null && form !== null && isFormDirty(form, detail);
+
+  const uniqueViewers = viewers.filter(
+    (viewer, index) => viewers.findIndex((other) => other.user.id === viewer.user.id) === index,
+  );
 
   const refreshTaskFromServer = async () => {
     try {
       const res = await api<{ task: TaskDetail }>(`/api/tasks/${taskId}`);
-      setDetail(res.task);
-      onTaskUpdated(res.task);
+      const fresh = res.task;
+      const previous = detailRef.current;
+      setForm((prevForm) => {
+        if (!prevForm || !previous) return prevForm;
+        return isFormDirty(prevForm, previous) ? prevForm : formFromTask(fresh);
+      });
+      detailRef.current = fresh;
+      setDetail(fresh);
+      onTaskUpdatedRef.current(fresh);
     } catch {
       // The next user action will surface any persistent error.
     }
@@ -173,12 +241,7 @@ export function TaskModal({
       });
       const updated = res.task;
       setDetail((prev) => (prev ? { ...prev, ...updated, comments: prev.comments } : prev));
-      setForm({
-        title: updated.title,
-        description: updated.description ?? '',
-        priority: updated.priority,
-        assigneeId: updated.assigneeId ?? '',
-      });
+      setForm(formFromTask(updated));
       onTaskUpdated(updated);
       setSaved(true);
       window.setTimeout(() => setSaved(false), 2500);
@@ -220,15 +283,25 @@ export function TaskModal({
     setPostingComment(true);
     setCommentError(null);
     try {
-      const res = await api<{ comment: Comment }>(`/api/tasks/${taskId}/comments`, {
-        method: 'POST',
-        json: { body },
-      });
+      const res = await api<{ comment: Comment; commentCount: number }>(
+        `/api/tasks/${taskId}/comments`,
+        {
+          method: 'POST',
+          json: { body },
+        },
+      );
       setDetail((prev) =>
-        prev ? { ...prev, comments: [...prev.comments, res.comment] } : prev,
+        prev
+          ? {
+              ...prev,
+              comments: prev.comments.some((comment) => comment.id === res.comment.id)
+                ? prev.comments
+                : [...prev.comments, res.comment],
+            }
+          : prev,
       );
       setCommentText('');
-      onCommentAdded(taskId);
+      onCommentAdded(taskId, res.commentCount);
     } catch (err) {
       setCommentError(errorMessage(err));
     } finally {
@@ -363,6 +436,31 @@ export function TaskModal({
                 </button>
               ))}
           </div>
+
+          {uniqueViewers.length > 0 && (
+            <div className="viewing-strip" aria-label="Viewing this task now">
+              <span className="viewing-dot" aria-hidden="true" />
+              <div className="viewing-avatars">
+                {uniqueViewers.slice(0, 4).map((viewer) => (
+                  <Avatar
+                    key={viewer.user.id}
+                    name={viewer.user.name}
+                    kind={viewer.user.kind}
+                    size="xs"
+                  />
+                ))}
+              </div>
+              <span className="viewing-text">
+                {uniqueViewers
+                  .map(
+                    (viewer) =>
+                      `${viewer.user.name}${viewer.user.kind === 'AGENT' ? ' (AI)' : ''}`,
+                  )
+                  .join(', ')}{' '}
+                {uniqueViewers.length === 1 ? 'is' : 'are'} viewing this task
+              </span>
+            </div>
+          )}
 
           {lockError && (
             <p className="inline-error lock-error" role="alert">
