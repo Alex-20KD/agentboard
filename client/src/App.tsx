@@ -1,37 +1,53 @@
-import { useEffect, useState } from 'react';
+import type { ReactNode } from 'react';
+import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 
-type ApiStatus = 'checking' | 'online' | 'offline';
+import { useAuth } from './context/auth-context';
+import { AuthPage } from './pages/AuthPage';
+import { BoardPage } from './pages/BoardPage';
+import { BoardsPage } from './pages/BoardsPage';
+
+function ProtectedRoute({ children }: { children: ReactNode }) {
+  const { user, loading } = useAuth();
+  const location = useLocation();
+
+  if (loading) {
+    return (
+      <div className="app-loading">
+        <span className="spinner" />
+        Loading AgentBoard…
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <Navigate to="/login" replace state={{ from: location.pathname }} />;
+  }
+
+  return <>{children}</>;
+}
 
 export default function App() {
-  const [status, setStatus] = useState<ApiStatus>('checking');
-
-  useEffect(() => {
-    const controller = new AbortController();
-
-    fetch('/api/health', { signal: controller.signal })
-      .then((res) => (res.ok ? setStatus('online') : setStatus('offline')))
-      .catch(() => {
-        if (!controller.signal.aborted) setStatus('offline');
-      });
-
-    return () => controller.abort();
-  }, []);
-
   return (
-    <main className="shell">
-      <p className="eyebrow">Real-time coordination for humans and AI agents</p>
-      <h1>AgentBoard</h1>
-      <p className="lede">
-        A Kanban board where people and AI agents claim tasks, see each other&apos;s
-        presence in real time, and never step on each other&apos;s work.
-      </p>
-
-      <div className="status" data-status={status}>
-        <span className="dot" aria-hidden="true" />
-        API: {status}
-      </div>
-
-      <p className="hint">Scaffold ready. Boards, auth and real-time are next.</p>
-    </main>
+    <Routes>
+      <Route path="/login" element={<AuthPage mode="login" />} />
+      <Route path="/register" element={<AuthPage mode="register" />} />
+      <Route
+        path="/"
+        element={
+          <ProtectedRoute>
+            <BoardsPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/boards/:boardId"
+        element={
+          <ProtectedRoute>
+            <BoardPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route path="*" element={<Navigate to="/" replace />} />
+    </Routes>
   );
 }
