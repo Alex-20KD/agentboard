@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "agentboard": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["${CLAUDE_PROJECT_DIR:-.}/mcp/dist/index.js"],
+      "env": {
+        "AGENTBOARD_API_URL": "${AGENTBOARD_API_URL:-http://localhost:4000}",
+        "AGENTBOARD_API_TOKEN": "${AGENTBOARD_API_TOKEN:-agentboard-demo-agent-token}"
+      }
+    }
+  }
+}
