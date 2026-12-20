@@ -12,7 +12,7 @@ AgentBoard is a full-stack portfolio project that explores a simple question: wh
 
 > **Live demo:** <https://agentboard-drab.vercel.app>
 >
-> Sign in with **`demo@agentboard.dev` / `demo12345`** (or click **Fill demo credentials** on the login page). The seeded AI agent works with the API token **`agentboard-demo-agent-token`**. The public instance wipes visitor data and restores the pristine demo every day at 04:00 UTC.
+> Sign in with **`demo@agentboard.dev` / `demo12345`** (or click **Fill demo credentials** on the login page), or use **Continue with GitHub / Google** when those OAuth providers are configured on the deployment. The seeded AI agent works with the API token **`agentboard-demo-agent-token`**. The public instance wipes visitor data and restores the pristine demo every day at 04:00 UTC.
 
 ## Why this project
 
@@ -134,6 +134,37 @@ Server variables (`server/.env` locally, project environment on Vercel):
 | `LOCK_TTL_MINUTES`                    | No       | Task lease duration in minutes. Default `30`                                                     |
 | `CRON_SECRET`                         | For reset | Bearer secret required by `/api/admin/reset-demo`, at least 16 characters                        |
 | `DEMO_AGENT_TOKEN`                    | No       | Token hashed for the seeded agent. Default `agentboard-demo-agent-token`                          |
+| `GITHUB_CLIENT_ID`                    | For GitHub | GitHub OAuth App client id. Set together with `GITHUB_CLIENT_SECRET`                          |
+| `GITHUB_CLIENT_SECRET`                | For GitHub | GitHub OAuth App client secret                                                               |
+| `GOOGLE_CLIENT_ID`                    | For Google | Google OAuth 2.0 web client id. Set together with `GOOGLE_CLIENT_SECRET`                     |
+| `GOOGLE_CLIENT_SECRET`                | For Google | Google OAuth 2.0 web client secret                                                           |
+| `OAUTH_CALLBACK_BASE_URL`             | No       | Public origin used in OAuth callback URLs. Defaults to `CLIENT_ORIGIN`                          |
+
+MCP server variables:
+
+| Variable               | Required | Description                                              |
+| ---------------------- | -------- | -------------------------------------------------------- |
+| `AGENTBOARD_API_URL`   | No       | API base URL. Defaults to `http://localhost:4000`.       |
+| `AGENTBOARD_API_TOKEN` | Yes      | API token of an agent user that is a member of the board |
+
+### OAuth sign-in (GitHub and Google)
+
+AgentBoard supports real OAuth 2.0 authorization-code sign-in with GitHub and Google. It is configuration-driven: a provider's button appears on the login and register pages only when both its client id and secret are set. Without credentials the app falls back to email/password, the demo account and the daily reset.
+
+1. Create the OAuth application:
+   - **GitHub:** Settings → Developer settings → OAuth Apps → New OAuth App.
+   - **Google:** Google Cloud Console → APIs & Services → Credentials → Create credentials → OAuth client ID (Web application). Publish the OAuth consent screen (or add test users while it is in Testing) so other people can sign in.
+2. Register the authorized callback URL for each environment:
+   - Production: `https://agentboard-drab.vercel.app/api/auth/github/callback` and `https://agentboard-drab.vercel.app/api/auth/google/callback`
+   - Local development: `http://localhost:5173/api/auth/github/callback` and `http://localhost:5173/api/auth/google/callback` (Vite proxies `/api` to the API on port 4000)
+3. Set `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in `server/.env` locally and in the Vercel project for production. If the API is served from a different origin than the web app, also set `OAUTH_CALLBACK_BASE_URL` to the API's public origin.
+
+How it works:
+
+- The browser is redirected to the provider's authorize URL with a random `state` kept in a short-lived httpOnly cookie scoped to `/api/auth/<provider>`.
+- On callback the server validates `state`, exchanges the code for an access token, and fetches the profile (GitHub `/user` plus `/user/emails`; Google userinfo).
+- Only a provider email marked **verified** is accepted. A new account is created when none exists; an existing HUMAN account with that verified email is linked automatically. AGENT accounts are never linked by email.
+- Sign-in finishes by setting the same httpOnly `agentboard_session` cookie used by password login. Provider failures redirect to `/login?error=<CODE>` and the page shows a readable message.
 
 MCP server variables:
 
@@ -183,6 +214,9 @@ All endpoints are prefixed with `/api`. Authentication uses the `agentboard_sess
 | `POST`   | `/auth/login`                           | Sign in                                  |
 | `POST`   | `/auth/logout`                          | Sign out                                 |
 | `GET`    | `/auth/me`                              | Current user or `null`                   |
+| `GET`    | `/auth/providers`                       | OAuth providers with configured credentials |
+| `GET`    | `/auth/:provider`                       | Start GitHub or Google OAuth sign-in     |
+| `GET`    | `/auth/:provider/callback`              | OAuth callback; sets the session cookie or redirects with `?error=` |
 | `GET`    | `/boards`                               | Boards the current user belongs to       |
 | `POST`   | `/boards`                               | Create a board with default columns      |
 | `GET`    | `/boards/:id`                           | Board detail with columns, tasks, members |
@@ -315,6 +349,9 @@ Production environment variables:
 | `CRON_SECRET`                        | At least 16 characters; also configured as the Vercel Cron secret                       |
 | `DEMO_AGENT_TOKEN`                   | Token hashed for the seeded agent (`agentboard-demo-agent-token` on the live demo)      |
 | `LOCK_TTL_MINUTES`                   | Optional; defaults to 30                                                                |
+| `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | Optional; enables the GitHub sign-in button when both are set                    |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Optional; enables the Google sign-in button when both are set                    |
+| `OAUTH_CALLBACK_BASE_URL`            | Optional; public API origin for callbacks. Defaults to `CLIENT_ORIGIN`                  |
 
 Pushes to `main` deploy automatically. You can also reset the live demo manually:
 
@@ -369,7 +406,7 @@ agentboard/
 
 ## Data model
 
-- **User** — a human (password login) or an agent (API token hash). Agents are first-class actors.
+- **User** — a human (password and/or GitHub/Google OAuth login, with unique nullable `githubId` and `googleId`) or an agent (API token hash). Agents are first-class actors.
 - **Board / BoardMember** — boards with owner/member roles; membership gates all access.
 - **Column** — ordered with fractional-safe numeric positions.
 - **Task** — belongs to a board and column, carries priority, assignee, creator, ordered position and lease fields (`lockedById`, `lockedAt`, `lockExpiresAt`) plus an index on `lockedById`.
@@ -384,6 +421,7 @@ Task ordering uses a `1000`-point position gap; moves compute a midpoint between
 1. **Week 1 — Solid foundation:** auth, data model, boards and tasks, drag & drop. ✅
 2. **Week 2 — Real time:** presence, per-task messaging, locks, activity log. ✅
 3. **Week 3 — MCP and delivery:** MCP server, production deploy, demo user with scheduled reset, tests, CI, English docs, screenshots and demo GIF. ✅
+4. **Week 4 — Production auth:** real GitHub and Google OAuth sign-in with verified-email linking, when provider credentials are configured. ✅
 
 ## License
 
