@@ -1441,7 +1441,6 @@ a:focus-visible {
   flex-direction: column;
   flex-shrink: 0;
   width: 304px;
-  max-height: 100%;
   border: 1px solid var(--border);
   border-radius: 14px;
   background: rgba(16, 22, 39, 0.92);
@@ -1529,6 +1528,8 @@ a:focus-visible {
   outline: none;
 }
 
+/* The board canvas is the only scroll container. Nested column scrolling made
+   dnd-kit auto-scroll use stale ancestor rects and scroll the board sideways. */
 .column-tasks {
   display: flex;
   flex: 1 1 auto;
@@ -1536,7 +1537,6 @@ a:focus-visible {
   gap: 8px;
   min-height: 52px;
   padding: 0 10px 4px;
-  overflow-y: auto;
 }
 
 .column-empty {
