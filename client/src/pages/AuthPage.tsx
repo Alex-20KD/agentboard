@@ -2,13 +2,38 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 
 import { BrandMark } from '../components/TopBar';
-import { AlertIcon, CheckIcon } from '../components/Icons';
+import { AlertIcon, CheckIcon, GitHubIcon, GoogleIcon } from '../components/Icons';
 import { useAuth } from '../context/auth-context';
-import { errorMessage } from '../lib/api';
+import { api, API_BASE, errorMessage } from '../lib/api';
 
 interface AuthPageProps {
   mode: 'login' | 'register';
 }
+
+interface Provider {
+  id: 'github' | 'google';
+  label: string;
+}
+
+const OAUTH_ERRORS: Record<string, string> = {
+  OAUTH_NOT_CONFIGURED: 'That sign-in provider is not configured yet.',
+  OAUTH_DENIED: 'Sign-in was cancelled.',
+  OAUTH_INVALID_REQUEST: 'The provider sent an invalid response. Please try again.',
+  OAUTH_INVALID_STATE: 'Your sign-in session expired. Please try again.',
+  OAUTH_EMAIL_UNVERIFIED:
+    'Your provider account has no verified email address, so it cannot be used to sign in.',
+  OAUTH_EMAIL_CONFLICT:
+    'That email belongs to an agent account. Sign in with a different provider account.',
+  OAUTH_PROVIDER_UNAVAILABLE: 'Could not reach the sign-in provider. Please try again.',
+  OAUTH_PROVIDER_ERROR: 'The sign-in provider rejected the request. Please try again.',
+  OAUTH_TOKEN_EXCHANGE_FAILED: 'The sign-in provider rejected the request. Please try again.',
+  OAUTH_FAILED: 'We could not complete sign-in. Please try again.',
+};
+
+const PROVIDER_ICONS = {
+  github: GitHubIcon,
+  google: GoogleIcon,
+} as const;
 
 const HIGHLIGHTS = [
   'Claim tasks atomically so people and AI agents never collide',
@@ -27,10 +52,41 @@ export function AuthPage({ mode }: AuthPageProps) {
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [providers, setProviders] = useState<Provider[]>([]);
 
   useEffect(() => {
     setError(null);
   }, [mode]);
+
+  useEffect(() => {
+    let cancelled = false;
+    api<{ providers: Provider[] }>('/api/auth/providers')
+      .then((res) => {
+        if (!cancelled) setProviders(res.providers ?? []);
+      })
+      .catch(() => {
+        if (!cancelled) setProviders([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Surface OAuth callback failures and drop the code from the address bar so
+  // refreshing the page does not show a stale error.
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const code = params.get('error');
+    if (!code) return;
+
+    setError(OAUTH_ERRORS[code] ?? OAUTH_ERRORS.OAUTH_FAILED);
+    params.delete('error');
+    const search = params.toString();
+    navigate(`${location.pathname}${search ? `?${search}` : ''}`, {
+      replace: true,
+      state: location.state,
+    });
+  }, [location.search, location.pathname, location.state, navigate]);
 
   if (!loading && user) {
     return <Navigate to={from} replace />;
@@ -103,6 +159,29 @@ export function AuthPage({ mode }: AuthPageProps) {
               ? 'Sign in to open your boards.'
               : 'Start coordinating work in a few seconds.'}
           </p>
+
+          {providers.length > 0 && (
+            <>
+              <div className="auth-providers">
+                {providers.map((provider) => {
+                  const ProviderIcon = PROVIDER_ICONS[provider.id] ?? GitHubIcon;
+                  return (
+                    <a
+                      key={provider.id}
+                      className="btn btn-secondary btn-provider"
+                      href={`${API_BASE}/api/auth/${provider.id}`}
+                    >
+                      <ProviderIcon size={17} />
+                      Continue with {provider.label}
+                    </a>
+                  );
+                })}
+              </div>
+              <div className="auth-divider">
+                <span>or use email</span>
+              </div>
+            </>
+          )}
 
           <form className="form" onSubmit={handleSubmit}>
             {mode === 'register' && (
