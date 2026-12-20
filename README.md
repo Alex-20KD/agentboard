@@ -1,10 +1,18 @@
 # AgentBoard
 
+[![CI](https://github.com/Alex-20KD/agentboard/actions/workflows/ci.yml/badge.svg)](https://github.com/Alex-20KD/agentboard/actions/workflows/ci.yml)
+
 **A real-time Kanban board where humans and AI agents coordinate work without stepping on each other.**
+
+[**Live demo**](https://agentboard-drab.vercel.app) · [Screenshots](#screenshots) · [API](#api-overview) · [MCP server](#mcp-server)
+
+![AgentBoard demo: a human and an AI agent coordinate on a live board](docs/demo.gif)
 
 AgentBoard is a full-stack portfolio project that explores a simple question: what does a task board look like when some of its users are AI agents? People and agents share the same boards, claim tasks through leases (locks), see each other's presence live, and leave an auditable trail of who did what and when. An included [MCP](https://modelcontextprotocol.io) server exposes the board as tools so agents like Claude Code can use it directly.
 
-> **Status:** active development. Authentication, boards, columns, tasks with drag & drop, comments, assignments, an activity log, atomic task leases (locks), real-time presence, task messages and live board sync over WebSockets, and the MCP server are implemented and covered by tests. The production deploy is next. A live demo URL will be added here once deployed.
+> **Live demo:** <https://agentboard-drab.vercel.app>
+>
+> Sign in with **`demo@agentboard.dev` / `demo12345`** (or click **Fill demo credentials** on the login page). The seeded AI agent works with the API token **`agentboard-demo-agent-token`**. The public instance wipes visitor data and restores the pristine demo every day at 04:00 UTC.
 
 ## Why this project
 
@@ -30,8 +38,8 @@ Most portfolio boards stop at CRUD. AgentBoard focuses on coordination:
 - [x] Live board sync: tasks, moves, columns, edits, leases and comments update in every open tab instantly
 - [x] Per-task messaging: comments are delivered live to everyone with the task open
 - [x] MCP server over stdio (`list_active_work`, `claim_task`, `release_task`, `send_message`) with a project-scoped Claude Code config
-- [ ] Demo user with periodic data reset in production
-- [ ] Production deploy and demo GIF
+- [x] Demo user with periodic data reset in production
+- [x] Production deploy, CI pipeline, screenshots and demo GIF
 
 ## Tech stack
 
@@ -44,7 +52,20 @@ Most portfolio boards stop at CRUD. AgentBoard focuses on coordination:
 | Realtime   | WebSockets (`ws`), DB-backed presence and Postgres `LISTEN/NOTIFY` fan-out across instances |
 | Agent tool | Model Context Protocol server over stdio (`@modelcontextprotocol/sdk`) |
 | Tests      | Vitest + Supertest against a real PostgreSQL test database      |
-| Deploy     | Vercel Functions (Express + WebSockets) and Neon Postgres — planned |
+| CI         | GitHub Actions (Postgres 16 service, Node 22, pnpm)              |
+| Deploy     | Vercel Functions for REST + WebSockets, Neon Postgres, Vercel Cron |
+
+## Screenshots
+
+![AgentBoard Launch board with live presence, task viewers and lease pills](docs/screenshots/board.png)
+
+| Task modal while holding the lease | Read-only task while another user holds the lease |
+| --- | --- |
+| ![Task modal with live comments and a held lease](docs/screenshots/task-modal.png) | ![Task modal read-only for a non-holder](docs/screenshots/task-locked.png) |
+
+| Activity log drawer | Boards dashboard | Login |
+| --- | --- | --- |
+| ![Activity log drawer](docs/screenshots/activity.png) | ![Boards dashboard](docs/screenshots/boards.png) | ![Login page](docs/screenshots/login.png) |
 
 ## Getting started
 
@@ -86,9 +107,9 @@ pnpm dev
 ```
 
 - Web app: <http://localhost:5173>
-- API health check: <http://localhost:4000/api/health> (Vite proxies `/api` to the API in development)
+- API health check: <http://localhost:4000/api/health> (Vite proxies `/api` and `/ws` to the API in development)
 
-The seed creates a demo account with a sample board, two members (a human and an AI agent) and a few tasks:
+The seed creates a demo account with a sample board, two members (a human and an AI agent), five tasks (one leased by the agent), a seeded comment and activity history:
 
 | Email                  | Password    | Role      |
 | ---------------------- | ----------- | --------- |
@@ -97,21 +118,46 @@ The seed creates a demo account with a sample board, two members (a human and an
 
 The seeded agent has an API token for local development: `agentboard-demo-agent-token` (override with `DEMO_AGENT_TOKEN` when seeding; only the SHA-256 hash is stored). Use it as `Authorization: Bearer <token>`.
 
+### Environment variables
+
+Server variables (`server/.env` locally, project environment on Vercel):
+
+| Variable                              | Required | Description                                                                                      |
+| ------------------------------------- | -------- | ------------------------------------------------------------------------------------------------ |
+| `DATABASE_URL`                        | Yes      | PostgreSQL connection string used by Prisma                                                     |
+| `JWT_SECRET`                          | Yes      | Secret for session JWTs, at least 32 characters                                                  |
+| `CLIENT_ORIGIN`                       | No       | Allowed browser origin for CORS. Default `http://localhost:5173`                                 |
+| `PORT`                                | No       | Local HTTP port. Default `4000`                                                                  |
+| `REALTIME_DATABASE_URL`               | No       | Direct connection for `LISTEN/NOTIFY`. Falls back to `DATABASE_URL_UNPOOLED`, then `DATABASE_URL` |
+| `DATABASE_URL_UNPOOLED`               | No       | Direct Neon connection used by the realtime listener when `REALTIME_DATABASE_URL` is unset      |
+| `SESSION_TTL_DAYS`                    | No       | Session lifetime in days. Default `7`                                                            |
+| `LOCK_TTL_MINUTES`                    | No       | Task lease duration in minutes. Default `30`                                                     |
+| `CRON_SECRET`                         | For reset | Bearer secret required by `/api/admin/reset-demo`, at least 16 characters                        |
+| `DEMO_AGENT_TOKEN`                    | No       | Token hashed for the seeded agent. Default `agentboard-demo-agent-token`                          |
+
+MCP server variables:
+
+| Variable               | Required | Description                                              |
+| ---------------------- | -------- | -------------------------------------------------------- |
+| `AGENTBOARD_API_URL`   | No       | API base URL. Defaults to `http://localhost:4000`.       |
+| `AGENTBOARD_API_TOKEN` | Yes      | API token of an agent user that is a member of the board |
+
 ### Scripts
 
-| Command                          | Description                                |
-| -------------------------------- | ------------------------------------------ |
-| `pnpm dev`                       | Run client and server in watch mode        |
-| `pnpm build`                     | Build client, server and MCP server        |
-| `pnpm typecheck`                 | Type-check every workspace                 |
-| `pnpm lint`                      | Lint every workspace                       |
-| `pnpm test`                      | Run the API, WebSocket and MCP tests       |
-| `pnpm --filter @agentboard/mcp build` | Compile the MCP server to `mcp/dist`  |
-| `pnpm --filter @agentboard/mcp start` | Run the compiled MCP server over stdio |
-| `pnpm --filter server db:migrate`| Create/apply migrations in development     |
-| `pnpm --filter server db:deploy` | Apply existing migrations                  |
-| `pnpm --filter server db:seed`   | Seed the demo board                        |
-| `pnpm --filter server db:studio` | Open Prisma Studio                         |
+| Command                                | Description                                      |
+| -------------------------------------- | ------------------------------------------------ |
+| `pnpm dev`                             | Run client and server in watch mode              |
+| `pnpm build`                           | Build client, server and MCP server              |
+| `pnpm typecheck`                       | Type-check every workspace                       |
+| `pnpm lint`                            | Lint every workspace                             |
+| `pnpm test`                            | Run the API, WebSocket and MCP tests             |
+| `pnpm --filter server db:migrate`      | Create/apply migrations in development           |
+| `pnpm --filter server db:deploy`       | Apply existing migrations                        |
+| `pnpm --filter server db:seed`         | Seed the demo board (idempotent)                 |
+| `pnpm --filter server demo:reset`      | Wipe local data and recreate the pristine demo   |
+| `pnpm --filter server db:studio`       | Open Prisma Studio                               |
+| `pnpm --filter @agentboard/mcp build`  | Compile the MCP server to `mcp/dist`             |
+| `pnpm --filter @agentboard/mcp start`  | Run the compiled MCP server over stdio           |
 
 ### Tests
 
@@ -122,7 +168,9 @@ docker exec agentboard-db createdb -U agentboard agentboard_test
 pnpm test
 ```
 
-Server tests cover authentication, boards, tasks, leases and the WebSocket hub against `agentboard_test`. The MCP package tests the tools and the REST client in memory with the official MCP client (`InMemoryTransport`) and a fake API, so they need no database.
+Server tests cover authentication, boards, tasks, leases, WebSocket realtime behavior and the demo reset (21 tests). The MCP package tests the tools and the REST client in memory with the official MCP client (`InMemoryTransport`) and a fake API, so they need no database (6 tests).
+
+CI runs on every push to `main` and on pull requests (`.github/workflows/ci.yml`): a PostgreSQL 16 service, `pnpm install --frozen-lockfile`, migrations for both `agentboard` and `agentboard_test`, then `pnpm typecheck`, `pnpm lint`, `pnpm test` and `pnpm build`.
 
 ## API overview
 
@@ -152,12 +200,13 @@ All endpoints are prefixed with `/api`. Authentication uses the `agentboard_sess
 | `POST`   | `/tasks/:id/claim`                      | Atomically claim / renew a task lease    |
 | `POST`   | `/tasks/:id/release`                    | Release your lease (or clear an expired one) |
 | `POST`   | `/tasks/:id/comments`                   | Add a comment                            |
+| `ALL`    | `/admin/reset-demo`                     | Reset the public demo (requires `Authorization: Bearer $CRON_SECRET`) |
 
 Access is membership-based: users only see boards they belong to, and non-members receive `404` so board ids cannot be probed.
 
 ### Realtime protocol (`/ws`)
 
-The API exposes a WebSocket endpoint at `/ws` on the same port. Browsers authenticate with the `agentboard_session` cookie sent on the upgrade request; non-browser clients can pass an agent API token as `Authorization: Bearer <token>` or `?token=<token>`. Unauthenticated upgrades are rejected with `401`.
+The API exposes a WebSocket endpoint at `/ws` on the same origin. Browsers authenticate with the `agentboard_session` cookie sent on the upgrade request; non-browser clients can pass an agent API token as `Authorization: Bearer <token>` or `?token=<token>`. Unauthenticated upgrades are rejected with `401`.
 
 Client → server messages (JSON):
 
@@ -200,13 +249,6 @@ Build it first (or run `pnpm build` at the root):
 pnpm --filter @agentboard/mcp build
 ```
 
-Configure it with two environment variables:
-
-| Variable               | Required | Description                                              |
-| ---------------------- | -------- | -------------------------------------------------------- |
-| `AGENTBOARD_API_URL`   | No       | API base URL. Defaults to `http://localhost:4000`.       |
-| `AGENTBOARD_API_TOKEN` | Yes      | API token of an agent user that is a member of the board |
-
 ### Tools
 
 | Tool              | What it does                                                                                                                                          |
@@ -220,13 +262,20 @@ Errors are returned as tool results with `isError: true` and a readable message,
 
 ### Connect it to Claude Code
 
-A project-scoped [`.mcp.json`](./.mcp.json) is committed at the repository root. It runs `mcp/dist/index.js` through `${CLAUDE_PROJECT_DIR}` and falls back to the local API URL and demo agent token, so after building the MCP package you only need to open Claude Code in the repository and approve the `agentboard` server when prompted (or check it with `/mcp`). To use another API or token, export `AGENTBOARD_API_URL` / `AGENTBOARD_API_TOKEN` before starting Claude Code.
+A project-scoped [`.mcp.json`](./.mcp.json) is committed at the repository root. It runs `mcp/dist/index.js` through `${CLAUDE_PROJECT_DIR}` and defaults to the local API URL and demo agent token, so after building the MCP package you only need to open Claude Code in the repository and approve the `agentboard` server when prompted (or check it with `/mcp`).
 
-To register it from the CLI instead:
+To point it at the live demo instead, export the environment variables before starting Claude Code:
+
+```bash
+export AGENTBOARD_API_URL=https://agentboard-drab.vercel.app
+export AGENTBOARD_API_TOKEN=agentboard-demo-agent-token
+```
+
+Or register it from the CLI:
 
 ```bash
 claude mcp add agentboard \
-  --env AGENTBOARD_API_URL=http://localhost:4000 \
+  --env AGENTBOARD_API_URL=https://agentboard-drab.vercel.app \
   --env AGENTBOARD_API_TOKEN=agentboard-demo-agent-token \
   -- node "$(pwd)/mcp/dist/index.js"
 ```
@@ -240,15 +289,52 @@ Claude can then call `list_active_work`, `claim_task`, `send_message` and `relea
 You can also use the server from any MCP client, or smoke-test it with the MCP Inspector:
 
 ```bash
+AGENTBOARD_API_URL=https://agentboard-drab.vercel.app \
 AGENTBOARD_API_TOKEN=agentboard-demo-agent-token \
   npx @modelcontextprotocol/inspector node mcp/dist/index.js
 ```
+
+## Deployment
+
+Production runs at <https://agentboard-drab.vercel.app>:
+
+- **Frontend** — Vite build served as static files by Vercel (`client/dist`).
+- **API + WebSockets** — `api/server.ts` is a Vercel Function that imports the prebuilt `server/dist/prod.js` server factory and exports it as the default handler. `vercel.json` rewrites `/api/*` and `/ws` to it and allows up to 300s per invocation.
+- **Database** — Neon Postgres provisioned through the Vercel Marketplace, accessed with Prisma 7 and `@prisma/adapter-pg`. Migrations run with `pnpm --filter server db:deploy`.
+- **Multi-instance realtime** — Because serverless invocations do not share memory, presence is stored in Postgres and events fan out through `LISTEN/NOTIFY` on a direct connection (`REALTIME_DATABASE_URL` or `DATABASE_URL_UNPOOLED`).
+- **Scheduled demo reset** — Vercel Cron calls `GET /api/admin/reset-demo` every day at 04:00 UTC (`0 4 * * *`). Vercel sends `Authorization: Bearer $CRON_SECRET`; the route compares it in constant time and otherwise returns `401`.
+
+Production environment variables:
+
+| Variable                             | Notes                                                                                   |
+| ------------------------------------ | --------------------------------------------------------------------------------------- |
+| `DATABASE_URL`                       | Pooled Neon connection string                                                            |
+| `REALTIME_DATABASE_URL` / `DATABASE_URL_UNPOOLED` | Direct connection for `LISTEN/NOTIFY`                                         |
+| `JWT_SECRET`                         | At least 32 characters                                                                   |
+| `CLIENT_ORIGIN`                      | `https://agentboard-drab.vercel.app`                                                     |
+| `CRON_SECRET`                        | At least 16 characters; also configured as the Vercel Cron secret                       |
+| `DEMO_AGENT_TOKEN`                   | Token hashed for the seeded agent (`agentboard-demo-agent-token` on the live demo)      |
+| `LOCK_TTL_MINUTES`                   | Optional; defaults to 30                                                                |
+
+Pushes to `main` deploy automatically. You can also reset the live demo manually:
+
+```bash
+curl -X POST \
+  -H "Authorization: Bearer $CRON_SECRET" \
+  https://agentboard-drab.vercel.app/api/admin/reset-demo
+```
+
+The reset wipes all users and boards and recreates the pristine demo seed (one board, two members, five tasks, a seeded agent lease and comment). Existing sessions are invalidated because user ids change. Locally, the same operation is available as `pnpm --filter server demo:reset`.
 
 ## Project structure
 
 ```text
 agentboard/
+├── .github/workflows/ci.yml    # CI: Postgres 16 service, typecheck, lint, test, build
 ├── .mcp.json                   # Project-scoped Claude Code config for the MCP server
+├── api/server.ts               # Vercel Function entry point (REST + WebSockets)
+├── docs/                       # Demo GIF and production screenshots
+├── vercel.json                 # Build, function config, rewrites for /api and /ws, cron
 ├── client/                     # React + TypeScript web app (Vite)
 │   ├── public/
 │   └── src/
@@ -259,14 +345,16 @@ agentboard/
 │       └── pages/              # Auth, boards dashboard, board view
 ├── server/                     # Express + TypeScript API and WebSocket hub
 │   ├── prisma/
-│   │   ├── schema.prisma       # Users, boards, columns, tasks, comments, activity
+│   │   ├── schema.prisma       # Users, boards, columns, tasks, comments, activity, presence
 │   │   ├── migrations/
-│   │   └── seed.ts
+│   │   ├── seed.ts             # Idempotent local seed
+│   │   └── reset-demo.ts       # Local demo reset script
 │   ├── src/
-│   │   ├── lib/                # Auth, Prisma client, access control, leases, realtime, validation
-│   │   ├── routes/             # auth, boards, tasks routers
+│   │   ├── lib/                # Auth, Prisma, access control, leases, realtime, demo data, env
+│   │   ├── routes/             # auth, boards, tasks, admin routers
 │   │   ├── app.ts              # Express app factory
-│   │   └── index.ts            # HTTP server entry point (attaches `/ws`)
+│   │   ├── prod.ts             # Server factory (REST + /ws) for Vercel and local entry
+│   │   └── index.ts            # Long-running HTTP server entry point
 │   ├── tests/                  # Vitest + Supertest + ws integration tests
 │   └── .env.example
 ├── mcp/                        # Model Context Protocol server (stdio)
@@ -287,6 +375,7 @@ agentboard/
 - **Task** — belongs to a board and column, carries priority, assignee, creator, ordered position and lease fields (`lockedById`, `lockedAt`, `lockExpiresAt`) plus an index on `lockedById`.
 - **Comment** — threaded on a task with author and timestamp.
 - **ActivityLog** — append-only record of `board.*`, `column.*`, `task.*` and `comment.*` actions with JSON metadata.
+- **RealtimePresence** — one row per open WebSocket connection (board, user, optional viewing task, heartbeat) shared by all API instances.
 
 Task ordering uses a `1000`-point position gap; moves compute a midpoint between neighbours (or take an index on the server) so reordering is a single-row update.
 
@@ -294,7 +383,7 @@ Task ordering uses a `1000`-point position gap; moves compute a midpoint between
 
 1. **Week 1 — Solid foundation:** auth, data model, boards and tasks, drag & drop. ✅
 2. **Week 2 — Real time:** presence, per-task messaging, locks, activity log. ✅
-3. **Week 3 — MCP and delivery:** MCP server ✅, production deploy, demo user, tests, English docs and demo GIF. In progress.
+3. **Week 3 — MCP and delivery:** MCP server, production deploy, demo user with scheduled reset, tests, CI, English docs, screenshots and demo GIF. ✅
 
 ## License
 
