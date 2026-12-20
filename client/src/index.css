@@ -1361,16 +1361,13 @@ a:focus-visible {
 .member-stack {
   display: flex;
   align-items: center;
+  gap: 6px;
+  padding: 0 2px;
 }
 
 .member-presence {
   position: relative;
   display: inline-flex;
-  margin-left: -6px;
-}
-
-.member-presence:first-child {
-  margin-left: 0;
 }
 
 .member-presence .avatar {
