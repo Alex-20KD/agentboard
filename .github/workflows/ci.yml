@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Typecheck, lint, test and build
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: agentboard
+          POSTGRES_PASSWORD: agentboard
+          POSTGRES_DB: agentboard
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U agentboard -d agentboard"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgresql://agentboard:agentboard@localhost:5432/agentboard?schema=public
+      JWT_SECRET: ci-secret-that-is-long-enough-for-validation-0123456789
+      CRON_SECRET: ci-cron-secret-that-is-long-enough
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Create test database
+        run: |
+          docker run --rm --network host \
+            -e PGPASSWORD=agentboard \
+            postgres:16-alpine \
+            psql -h 127.0.0.1 -U agentboard -d agentboard -c 'CREATE DATABASE agentboard_test;'
+
+      - name: Apply database migrations
+        run: pnpm --filter server db:deploy
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: Test
+        run: pnpm test
+
+      - name: Build
+        run: pnpm build
