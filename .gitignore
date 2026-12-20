@@ -33,3 +33,5 @@ test-results/
 # Prisma
 server/prisma/*.db
 server/src/generated/
+.vercel
+.env*
