@@ -9,6 +9,18 @@ import {
   verifyPassword,
 } from '../lib/auth.js';
 import { AppError } from '../lib/errors.js';
+import {
+  buildAuthorizeUrl,
+  clearStateCookie,
+  completeOAuthSignIn,
+  configuredProviders,
+  createState,
+  getProvider,
+  parseProvider,
+  redirectWithError,
+  stateCookieName,
+  stateCookieOptions,
+} from '../lib/oauth.js';
 import { prisma } from '../lib/prisma.js';
 import { loginSchema, registerSchema } from '../lib/validation.js';
 
@@ -67,4 +79,38 @@ authRouter.post('/logout', (_req, res) => {
 // its session without triggering a 401 in the browser console.
 authRouter.get('/me', (req, res) => {
   res.json({ user: req.user ?? null });
+});
+
+// Lists the OAuth providers that have credentials configured. The web client
+// uses this to hide sign-in buttons that would only fail.
+authRouter.get('/providers', (_req, res) => {
+  res.json({ providers: configuredProviders() });
+});
+
+authRouter.get('/:provider', (req, res) => {
+  const provider = parseProvider(req.params.provider);
+  if (!provider) {
+    throw new AppError(404, 'OAUTH_PROVIDER_UNKNOWN', 'Unknown OAuth provider');
+  }
+
+  const config = getProvider(provider);
+  if (!config) {
+    redirectWithError(res, 'OAUTH_NOT_CONFIGURED');
+    return;
+  }
+
+  const state = createState();
+  res.cookie(stateCookieName(provider), state, stateCookieOptions(provider));
+  res.redirect(302, buildAuthorizeUrl(config, state));
+});
+
+authRouter.get('/:provider/callback', async (req, res) => {
+  const provider = parseProvider(req.params.provider);
+  if (!provider) {
+    redirectWithError(res, 'OAUTH_PROVIDER_UNKNOWN');
+    return;
+  }
+
+  clearStateCookie(res, provider);
+  await completeOAuthSignIn(req, res, provider);
 });
