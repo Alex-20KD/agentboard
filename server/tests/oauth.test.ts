@@ -30,7 +30,7 @@ function mockGitHubFetch(options: GitHubMockOptions = {}) {
   const verified = options.verified ?? true;
   const primary = options.primary ?? true;
 
-  return vi.fn(async (input: string | URL | Request) => {
+  return vi.fn(async (input: string | URL | Request, _init?: RequestInit) => {
     const url = String(input);
 
     if (url === 'https://github.com/login/oauth/access_token') {
@@ -145,6 +145,30 @@ describe('oauth', () => {
     expect(callback.headers.location).toBe(
       'http://localhost:5173/login?error=OAUTH_INVALID_STATE',
     );
+  });
+
+  it('exchanges the GitHub code with form-encoded credentials', async () => {
+    const fetchMock = mockGitHubFetch();
+    vi.stubGlobal('fetch', fetchMock);
+
+    const agent = newAgent();
+    const { state } = await beginOAuth(agent, 'github');
+    await authorize(agent, 'github', state, 'one-time-code');
+
+    const tokenCall = fetchMock.mock.calls.find(
+      ([url]) => String(url) === 'https://github.com/login/oauth/access_token',
+    );
+    expect(tokenCall).toBeTruthy();
+    const init = tokenCall![1]!;
+    expect(init.method).toBe('POST');
+    expect((init.headers as Record<string, string>)['Content-Type']).toBe(
+      'application/x-www-form-urlencoded',
+    );
+    const params = new URLSearchParams(String(init.body));
+    expect(params.get('client_id')).toBe('test-github-client-id');
+    expect(params.get('client_secret')).toBe('test-github-client-secret');
+    expect(params.get('code')).toBe('one-time-code');
+    expect(params.get('redirect_uri')).toBe('http://localhost:5173/api/auth/github/callback');
   });
 
   it('signs up a new human from a verified GitHub email', async () => {

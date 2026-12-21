@@ -152,6 +152,11 @@ async function fetchJson<T>(url: string, init: RequestInit): Promise<T> {
   }
 
   if (!response.ok) {
+    const detail = await response.text().catch(() => '');
+    const endpoint = new URL(url);
+    console.error(
+      `OAuth provider request failed: ${endpoint.origin}${endpoint.pathname} -> ${response.status} ${detail.replace(/\s+/g, ' ').slice(0, 300)}`,
+    );
     throw new AppError(502, 'OAUTH_PROVIDER_ERROR', 'The OAuth provider rejected the request');
   }
 
@@ -160,45 +165,32 @@ async function fetchJson<T>(url: string, init: RequestInit): Promise<T> {
 
 export async function exchangeCode(provider: ProviderConfig, code: string): Promise<string> {
   const redirectUri = callbackUrl(provider.id);
+  const params = new URLSearchParams({
+    client_id: provider.clientId,
+    client_secret: provider.clientSecret,
+    code,
+    redirect_uri: redirectUri,
+  });
+  if (provider.id === 'google') params.set('grant_type', 'authorization_code');
 
-  const tokenResponse =
-    provider.id === 'github'
-      ? await fetchJson<{ access_token?: string; error?: string; error_description?: string }>(
-          provider.tokenUrl,
-          {
-            method: 'POST',
-            headers: {
-              Accept: 'application/json',
-              'Content-Type': 'application/json',
-              'User-Agent': 'AgentBoard',
-            },
-            body: JSON.stringify({
-              client_id: provider.clientId,
-              client_secret: provider.clientSecret,
-              code,
-              redirect_uri: redirectUri,
-            }),
-          },
-        )
-      : await fetchJson<{ access_token?: string; error?: string; error_description?: string }>(
-          provider.tokenUrl,
-          {
-            method: 'POST',
-            headers: {
-              Accept: 'application/json',
-              'Content-Type': 'application/x-www-form-urlencoded',
-            },
-            body: new URLSearchParams({
-              code,
-              client_id: provider.clientId,
-              client_secret: provider.clientSecret,
-              redirect_uri: redirectUri,
-              grant_type: 'authorization_code',
-            }).toString(),
-          },
-        );
+  const tokenResponse = await fetchJson<{
+    access_token?: string;
+    error?: string;
+    error_description?: string;
+  }>(provider.tokenUrl, {
+    method: 'POST',
+    headers: {
+      Accept: 'application/json',
+      'Content-Type': 'application/x-www-form-urlencoded',
+      'User-Agent': 'AgentBoard',
+    },
+    body: params.toString(),
+  });
 
   if (!tokenResponse.access_token) {
+    console.error(
+      `OAuth token exchange returned no access token (${provider.id}): ${tokenResponse.error ?? 'unknown'} ${tokenResponse.error_description ?? ''}`.trim(),
+    );
     throw new AppError(502, 'OAUTH_TOKEN_EXCHANGE_FAILED', 'The OAuth provider did not return an access token');
   }
 
@@ -379,6 +371,7 @@ export async function completeOAuthSignIn(
     redirectToApp(res, '/');
   } catch (err) {
     if (err instanceof AppError) {
+      console.error(`OAuth sign-in failed (${provider}): ${err.code} - ${err.message}`);
       redirectWithError(res, err.code);
       return;
     }
