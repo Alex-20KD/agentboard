@@ -107,6 +107,14 @@ export interface PresenceViewer {
   taskId: string | null;
 }
 
+export interface BoardAgent {
+  id: string;
+  name: string;
+  email: string;
+  createdAt: string;
+  joinedAt: string;
+}
+
 export type ColumnPayload = Omit<Column, 'tasks'>;
 
 export type BoardEvent =
@@ -128,4 +136,6 @@ export type BoardEvent =
       boardId: string;
       board: { id: string; name: string; description: string | null };
     }
+  | { type: 'board.member_added'; boardId: string; member: BoardMember }
+  | { type: 'board.member_removed'; boardId: string; userId: string }
   | { type: 'board.deleted'; boardId: string };

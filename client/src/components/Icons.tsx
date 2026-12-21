@@ -103,6 +103,21 @@ export const AlertIcon = (props: IconProps) => (
   </Icon>
 );
 
+export const CopyIcon = (props: IconProps) => (
+  <Icon {...props}>
+    <rect width="14" height="14" x="8" y="8" rx="2" />
+    <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+  </Icon>
+);
+
+export const SparklesIcon = (props: IconProps) => (
+  <Icon {...props}>
+    <path d="m12 3 1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3Z" />
+    <path d="M19 15.5 19.8 17.7 22 18.5l-2.2.8L19 21.5l-.8-2.2L16 18.5l2.2-.8L19 15.5Z" />
+    <path d="M5 3.5 5.6 5.2 7.3 5.8 5.6 6.4 5 8.1l-.6-1.7L2.7 5.8l1.7-.6L5 3.5Z" />
+  </Icon>
+);
+
 export const GitHubIcon = ({ size = 16, ...props }: IconProps) => (
   <svg
     width={size}

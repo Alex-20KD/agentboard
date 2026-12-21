@@ -73,6 +73,12 @@ export function describeActivity(activity: Activity): string {
       return `${actor} released "${title}"`;
     case 'comment.created':
       return `${actor} commented on "${title}"`;
+    case 'agent.created':
+      return `${actor} connected AI agent "${text(meta.name) ?? 'Agent'}"`;
+    case 'agent.token_rotated':
+      return `${actor} rotated the token for "${text(meta.name) ?? 'an AI agent'}"`;
+    case 'agent.removed':
+      return `${actor} removed AI agent "${text(meta.name) ?? 'Agent'}"`;
     default:
       return `${actor} ${activity.action.replaceAll('.', ' ')}`;
   }

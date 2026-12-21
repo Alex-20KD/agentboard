@@ -1985,6 +1985,248 @@ a:focus-visible {
 
 /* ---------- Responsive ---------- */
 
+/* ---------- Connect AI modal ---------- */
+
+.connect-agent {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.connect-intro {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 0.86rem;
+  line-height: 1.6;
+}
+
+.connect-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.connect-form .btn {
+  align-self: flex-start;
+}
+
+.connect-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.connect-heading {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.agent-token-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid rgba(52, 211, 153, 0.28);
+  border-radius: 12px;
+  background: rgba(52, 211, 153, 0.07);
+}
+
+.agent-token-title {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.agent-token-title strong {
+  font-size: 0.9rem;
+}
+
+.agent-token-title p {
+  margin: 3px 0 0;
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  line-height: 1.45;
+}
+
+.agent-token-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: rgba(52, 211, 153, 0.16);
+  color: var(--mint);
+}
+
+.agent-token-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.agent-token-row code {
+  flex: 1;
+  min-width: 0;
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #080c18;
+  color: #a7f3d0;
+  font-size: 0.76rem;
+  word-break: break-all;
+  user-select: all;
+}
+
+.client-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.client-tab {
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    background 0.15s ease,
+    color 0.15s ease;
+}
+
+.client-tab:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.client-tab.is-active {
+  border-color: rgba(129, 140, 248, 0.5);
+  background: var(--accent-soft);
+  color: #c7d2fe;
+}
+
+.connect-hint {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+  line-height: 1.5;
+}
+
+.snippet-box {
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #080c18;
+}
+
+.snippet-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px 8px 12px;
+  border-bottom: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.02);
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+
+.snippet-head code {
+  color: var(--text-secondary);
+  font-size: 0.74rem;
+  word-break: break-all;
+}
+
+.snippet-box pre {
+  margin: 0;
+  padding: 12px;
+  overflow-x: auto;
+}
+
+.snippet-box pre code {
+  color: #c7d2fe;
+  font-size: 0.76rem;
+  line-height: 1.6;
+  white-space: pre;
+}
+
+.connect-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.78rem;
+  line-height: 1.5;
+}
+
+.agent-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.agent-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.agent-row-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.agent-row-main > div {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.agent-row-main strong {
+  overflow: hidden;
+  font-size: 0.86rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-row-meta {
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+
+.agent-row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.connect-empty {
+  margin: 0;
+  padding: 8px 0 2px;
+}
+
 @media (hover: none) {
   .board-delete,
   .column-actions {

@@ -18,7 +18,15 @@ import { Link, useParams } from 'react-router-dom';
 import { ActivityPanel } from '../components/ActivityPanel';
 import { Avatar } from '../components/Avatar';
 import { KanbanColumn } from '../components/Column';
-import { ActivityIcon, AlertIcon, ArrowLeftIcon, PlusIcon, XIcon } from '../components/Icons';
+import { ConnectAgentModal } from '../components/ConnectAgentModal';
+import {
+  ActivityIcon,
+  AlertIcon,
+  ArrowLeftIcon,
+  PlusIcon,
+  SparklesIcon,
+  XIcon,
+} from '../components/Icons';
 import { TaskCard } from '../components/TaskCard';
 import { TaskModal } from '../components/TaskModal';
 import { TopBar } from '../components/TopBar';
@@ -127,6 +135,7 @@ export function BoardPage() {
   const [taskSync, setTaskSync] = useState<{ taskId: string; version: number } | null>(null);
   const [activityOpen, setActivityOpen] = useState(false);
   const [activityVersion, setActivityVersion] = useState(0);
+  const [connectOpen, setConnectOpen] = useState(false);
 
   const [addingColumn, setAddingColumn] = useState(false);
   const [newColumnName, setNewColumnName] = useState('');
@@ -224,6 +233,26 @@ export function BoardPage() {
           setBoard((prev) =>
             prev
               ? { ...prev, name: event.board.name, description: event.board.description }
+              : prev,
+          );
+          bumpActivity();
+          break;
+        case 'board.member_added':
+          setBoard((prev) => {
+            if (!prev || prev.members.some((member) => member.userId === event.member.userId)) {
+              return prev;
+            }
+            return { ...prev, members: [...prev.members, event.member] };
+          });
+          bumpActivity();
+          break;
+        case 'board.member_removed':
+          setBoard((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  members: prev.members.filter((member) => member.userId !== event.userId),
+                }
               : prev,
           );
           bumpActivity();
@@ -545,6 +574,16 @@ export function BoardPage() {
                 <span className="member-more">+{board.members.length - 5}</span>
               )}
             </div>
+            {board.ownerId === user?.id && (
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => setConnectOpen(true)}
+              >
+                <SparklesIcon size={15} />
+                Connect AI
+              </button>
+            )}
             <button
               type="button"
               className="btn btn-secondary btn-sm"
@@ -679,6 +718,17 @@ export function BoardPage() {
           onTaskUpdated={handleTaskUpdated}
           onTaskDeleted={handleTaskDeleted}
           onCommentAdded={handleCommentAdded}
+        />
+      )}
+
+      {board && connectOpen && (
+        <ConnectAgentModal
+          boardId={board.id}
+          onClose={() => setConnectOpen(false)}
+          onBoardChanged={() => {
+            bumpActivity();
+            void loadBoard();
+          }}
         />
       )}
 
