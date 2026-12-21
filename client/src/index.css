@@ -2264,11 +2264,29 @@ a:focus-visible {
   }
 
   .board-subbar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
     padding: 10px 14px;
   }
 
+  .board-subbar-left {
+    flex-wrap: nowrap;
+  }
+
+  .v-divider {
+    display: none;
+  }
+
   .board-title {
-    max-width: 52vw;
+    max-width: none;
+    flex: 1 1 auto;
+  }
+
+  .board-subbar-right {
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 8px 10px;
   }
 
   .online-count {
@@ -2307,7 +2325,7 @@ a:focus-visible {
   }
 
   .board-title {
-    max-width: 46vw;
+    max-width: none;
   }
 
   .member-stack .member-presence:nth-child(n + 4) {

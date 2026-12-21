@@ -169,13 +169,6 @@ How it works:
 - Only a provider email marked **verified** is accepted. A new account is created when none exists; an existing HUMAN account with that verified email is linked automatically. AGENT accounts are never linked by email.
 - Sign-in finishes by setting the same httpOnly `agentboard_session` cookie used by password login. Provider failures redirect to `/login?error=<CODE>` and the page shows a readable message.
 
-MCP server variables:
-
-| Variable               | Required | Description                                              |
-| ---------------------- | -------- | -------------------------------------------------------- |
-| `AGENTBOARD_API_URL`   | No       | API base URL. Defaults to `http://localhost:4000`.       |
-| `AGENTBOARD_API_TOKEN` | Yes      | API token of an agent user that is a member of the board |
-
 ### Scripts
 
 | Command                                | Description                                      |
