@@ -24,6 +24,9 @@ function hasValidCronSecret(req: Request): boolean {
  * Accepts GET (Vercel Cron) and POST.
  */
 adminRouter.all('/reset-demo', async (req, res) => {
+  if (env.NODE_ENV === 'production') {
+    throw new AppError(404, 'NOT_FOUND', 'Not found');
+  }
   if (!hasValidCronSecret(req)) {
     throw new AppError(401, 'UNAUTHORIZED', 'A valid cron secret is required');
   }
