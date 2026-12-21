@@ -25,6 +25,14 @@ export async function requireBoardAccess(boardId: string, userId: string): Promi
   return { boardId: membership.board.id, role: membership.role, ownerId: membership.board.ownerId };
 }
 
+export async function requireBoardOwner(boardId: string, userId: string): Promise<BoardAccess> {
+  const access = await requireBoardAccess(boardId, userId);
+  if (access.role !== 'OWNER' || access.ownerId !== userId) {
+    throw new AppError(403, 'FORBIDDEN', 'Only the board owner can manage AI agents');
+  }
+  return access;
+}
+
 export async function requireTaskAccess(taskId: string, userId: string) {
   const task = await prisma.task.findUnique({
     where: { id: taskId },

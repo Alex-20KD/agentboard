@@ -6,8 +6,10 @@ import { authenticate } from './lib/auth.js';
 import { env } from './lib/env.js';
 import { errorHandler, notFoundHandler } from './lib/errors.js';
 import { adminRouter } from './routes/admin.js';
+import { agentsRouter } from './routes/agents.js';
 import { authRouter } from './routes/auth.js';
 import { boardsRouter } from './routes/boards.js';
+import { mcpRouter } from './routes/mcp.js';
 import { tasksRouter } from './routes/tasks.js';
 
 export function createApp() {
@@ -37,8 +39,10 @@ export function createApp() {
 
   app.use('/api/admin', adminRouter);
   app.use('/api/auth', authRouter);
+  app.use('/api/boards/:boardId/agents', agentsRouter);
   app.use('/api/boards', boardsRouter);
   app.use('/api/tasks', tasksRouter);
+  app.use('/mcp', mcpRouter);
 
   app.use(notFoundHandler);
   app.use(errorHandler);

@@ -12,6 +12,7 @@
   ],
   "rewrites": [
     { "source": "/api/(.*)", "destination": "/api/server" },
+    { "source": "/mcp", "destination": "/api/server" },
     { "source": "/ws", "destination": "/api/server" },
     { "source": "/login", "destination": "/index.html" },
     { "source": "/register", "destination": "/index.html" },

@@ -62,3 +62,7 @@ export const moveTaskSchema = z.object({
 export const createCommentSchema = z.object({
   body: z.string().trim().min(1).max(4000),
 });
+
+export const createAgentSchema = z.object({
+  name: z.string().trim().min(1, 'Agent name is required').max(60),
+});

@@ -5,15 +5,14 @@ import { logActivity } from '../lib/activity.js';
 import { requireAuth } from '../lib/auth.js';
 import { AppError } from '../lib/errors.js';
 import { actorSelect, taskInclude } from '../lib/includes.js';
-import {
-  assertUnlockedForWrite,
-  isLockedByMe,
-  leaseExpiry,
-  lockConflictError,
-  lockSelect,
-} from '../lib/locks.js';
+import { assertUnlockedForWrite } from '../lib/locks.js';
 import { prisma } from '../lib/prisma.js';
 import { publishToBoard } from '../lib/realtime.js';
+import {
+  addCommentForUser,
+  claimTaskForUser,
+  releaseTaskForUser,
+} from '../lib/task-actions.js';
 import {
   createCommentSchema,
   moveTaskSchema,
@@ -185,136 +184,24 @@ tasksRouter.post('/:taskId/move', async (req, res) => {
   res.json({ task });
 });
 
-// Atomically claim a task with a lease. The conditional UPDATE is the
-// concurrency primitive: only one actor can flip an unlocked/expired task to
-// their own lock; everyone else gets a 409 with the current holder.
+// Atomically claim a task with a lease. The shared helper performs the
+// conditional UPDATE so REST and the hosted MCP endpoint use one code path.
 tasksRouter.post('/:taskId/claim', async (req, res) => {
   const taskId = uuidSchema.parse(req.params.taskId);
-  const userId = req.user!.id;
-  const existing = await requireTaskAccess(taskId, userId);
-  const now = new Date();
-  const expiresAt = leaseExpiry(now);
-  const renewing = isLockedByMe(existing, userId, now);
-
-  const task = await prisma.$transaction(async (tx) => {
-    const updated = await tx.task.updateMany({
-      where: {
-        id: taskId,
-        OR: [
-          { lockedById: null },
-          { lockedById: userId },
-          { lockExpiresAt: null },
-          { lockExpiresAt: { lte: now } },
-        ],
-      },
-      data: { lockedById: userId, lockedAt: now, lockExpiresAt: expiresAt },
-    });
-
-    if (updated.count === 0) {
-      const holder = await tx.task.findUnique({ where: { id: taskId }, select: lockSelect });
-      if (!holder) throw new AppError(404, 'TASK_NOT_FOUND', 'Task not found');
-      throw lockConflictError(holder);
-    }
-
-    const claimed = await tx.task.findUniqueOrThrow({
-      where: { id: taskId },
-      include: taskInclude,
-    });
-
-    await logActivity(tx, {
-      boardId: existing.boardId,
-      taskId,
-      actorId: userId,
-      action: renewing ? 'task.lease_renewed' : 'task.claimed',
-      metadata: { title: claimed.title, lockExpiresAt: expiresAt.toISOString() },
-    });
-
-    return claimed;
-  });
-
-  publishToBoard(existing.boardId, { type: 'task.updated', boardId: existing.boardId, task });
+  const task = await claimTaskForUser(taskId, req.user!.id);
   res.json({ task });
 });
 
-// Release the caller's lease (or clear an expired one). Another actor's active
-// lease cannot be released and yields the same 409 conflict as claiming it.
+// Release the caller's lease (or clear an expired one).
 tasksRouter.post('/:taskId/release', async (req, res) => {
   const taskId = uuidSchema.parse(req.params.taskId);
-  const userId = req.user!.id;
-  const existing = await requireTaskAccess(taskId, userId);
-  const now = new Date();
-  const releasing = isLockedByMe(existing, userId, now);
-
-  const task = await prisma.$transaction(async (tx) => {
-    const updated = await tx.task.updateMany({
-      where: {
-        id: taskId,
-        OR: [
-          { lockedById: null },
-          { lockedById: userId },
-          { lockExpiresAt: null },
-          { lockExpiresAt: { lte: now } },
-        ],
-      },
-      data: { lockedById: null, lockedAt: null, lockExpiresAt: null },
-    });
-
-    if (updated.count === 0) {
-      const holder = await tx.task.findUnique({ where: { id: taskId }, select: lockSelect });
-      if (!holder) throw new AppError(404, 'TASK_NOT_FOUND', 'Task not found');
-      throw lockConflictError(holder);
-    }
-
-    const released = await tx.task.findUniqueOrThrow({
-      where: { id: taskId },
-      include: taskInclude,
-    });
-
-    if (releasing) {
-      await logActivity(tx, {
-        boardId: existing.boardId,
-        taskId,
-        actorId: userId,
-        action: 'task.released',
-        metadata: { title: released.title },
-      });
-    }
-
-    return released;
-  });
-
-  publishToBoard(existing.boardId, { type: 'task.updated', boardId: existing.boardId, task });
+  const task = await releaseTaskForUser(taskId, req.user!.id);
   res.json({ task });
 });
 
 tasksRouter.post('/:taskId/comments', async (req, res) => {
   const taskId = uuidSchema.parse(req.params.taskId);
-  const userId = req.user!.id;
-  const existing = await requireTaskAccess(taskId, userId);
   const { body } = createCommentSchema.parse(req.body);
-
-  const { comment, commentCount } = await prisma.$transaction(async (tx) => {
-    const created = await tx.comment.create({
-      data: { taskId, authorId: userId, body },
-      include: { author: { select: actorSelect } },
-    });
-    await logActivity(tx, {
-      boardId: existing.boardId,
-      taskId,
-      actorId: userId,
-      action: 'comment.created',
-      metadata: { commentId: created.id },
-    });
-    const count = await tx.comment.count({ where: { taskId } });
-    return { comment: created, commentCount: count };
-  });
-
-  publishToBoard(existing.boardId, {
-    type: 'comment.created',
-    boardId: existing.boardId,
-    taskId,
-    comment,
-    commentCount,
-  });
-  res.status(201).json({ comment, commentCount });
+  const result = await addCommentForUser(taskId, req.user!.id, body);
+  res.status(201).json(result);
 });

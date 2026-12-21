@@ -8,6 +8,16 @@
     "agentboard-mcp": "dist/index.js"
   },
   "main": "dist/index.js",
+  "exports": {
+    "./server": {
+      "types": "./dist/server.d.ts",
+      "default": "./dist/server.js"
+    },
+    "./client": {
+      "types": "./dist/client.d.ts",
+      "default": "./dist/client.js"
+    }
+  },
   "scripts": {
     "dev": "tsx src/index.ts",
     "build": "tsc && node -e \"require('node:fs').chmodSync('dist/index.js', 0o755)\"",

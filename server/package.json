@@ -4,11 +4,13 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "predev": "pnpm -C ../mcp build",
     "dev": "tsx watch src/index.ts",
-    "build": "prisma generate && tsc",
+    "build": "pnpm -C ../mcp build && prisma generate && tsc",
     "start": "node dist/index.js",
-    "typecheck": "prisma generate && tsc --noEmit",
+    "typecheck": "pnpm -C ../mcp build && prisma generate && tsc --noEmit",
     "lint": "oxlint src",
+    "pretest": "pnpm -C ../mcp build",
     "test": "vitest run",
     "postinstall": "prisma generate",
     "db:migrate": "prisma migrate dev",
@@ -18,6 +20,8 @@
     "db:studio": "prisma studio"
   },
   "dependencies": {
+    "@agentboard/mcp": "workspace:*",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@prisma/adapter-pg": "^7.10.1",
     "@prisma/client": "^7.10.1",
     "bcryptjs": "^3.0.3",

@@ -23,6 +23,9 @@ type TaskPayload = Prisma.TaskGetPayload<{ include: typeof taskInclude }>;
 type CommentPayload = Prisma.CommentGetPayload<{
   include: { author: { select: typeof actorSelect } };
 }>;
+type MemberPayload = Prisma.BoardMemberGetPayload<{
+  include: { user: { select: typeof actorSelect } };
+}>;
 
 export interface BoardSummaryPayload {
   id: string;
@@ -51,6 +54,8 @@ export type BoardEvent =
   | { type: 'column.updated'; boardId: string; column: Column }
   | { type: 'column.deleted'; boardId: string; columnId: string }
   | { type: 'board.updated'; boardId: string; board: BoardSummaryPayload }
+  | { type: 'board.member_added'; boardId: string; member: MemberPayload }
+  | { type: 'board.member_removed'; boardId: string; userId: string }
   | { type: 'board.deleted'; boardId: string };
 
 export interface PresenceViewer {

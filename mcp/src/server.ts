@@ -1,12 +1,28 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 
-import {
-  AgentBoardApiError,
-  type AgentBoardClient,
-  type Task,
-  type User,
+import type {
+  AgentBoardClient,
+  BoardDetail,
+  BoardSummary,
+  Comment,
+  Task,
+  User,
 } from './client.js';
+
+/**
+ * The subset of AgentBoard operations used by the MCP tools. Both the REST
+ * client (stdio server) and the API's in-process client (hosted `/mcp`
+ * endpoint) implement this interface.
+ */
+export interface AgentBoardToolClient {
+  me(): Promise<{ user: User | null }>;
+  listBoards(): Promise<{ boards: BoardSummary[] }>;
+  getBoard(boardId: string): Promise<{ board: BoardDetail }>;
+  claimTask(taskId: string): Promise<{ task: Task }>;
+  releaseTask(taskId: string): Promise<{ task: Task }>;
+  addComment(taskId: string, body: string): Promise<{ comment: Comment; commentCount: number }>;
+}
 
 const textResult = (text: string) => ({ content: [{ type: 'text' as const, text }] });
 const errorResult = (text: string) => ({
@@ -24,8 +40,25 @@ function hasActiveLease(task: Task, now: Date): boolean {
   return new Date(task.lockExpiresAt).getTime() > now.getTime();
 }
 
+interface ApiErrorLike {
+  status: number;
+  code: string;
+  message: string;
+  details?: unknown;
+}
+
+function isApiError(err: unknown): err is ApiErrorLike {
+  if (typeof err !== 'object' || err === null) return false;
+  const candidate = err as Partial<ApiErrorLike>;
+  return (
+    typeof candidate.code === 'string' &&
+    typeof candidate.status === 'number' &&
+    typeof candidate.message === 'string'
+  );
+}
+
 function formatToolError(err: unknown): ReturnType<typeof errorResult> {
-  if (err instanceof AgentBoardApiError) {
+  if (isApiError(err)) {
     if (err.code === 'TASK_LOCKED') {
       const details = err.details as
         | { lockedBy?: { id: string; name: string; kind: string } | null; lockExpiresAt?: string | null }
@@ -44,7 +77,7 @@ function formatToolError(err: unknown): ReturnType<typeof errorResult> {
   return errorResult('Unknown AgentBoard error');
 }
 
-export function createAgentBoardMcpServer(client: AgentBoardClient): McpServer {
+export function createAgentBoardMcpServer(client: AgentBoardToolClient): McpServer {
   const server = new McpServer(
     { name: 'agentboard', version: '0.1.0' },
     {
@@ -250,4 +283,4 @@ export function createAgentBoardMcpServer(client: AgentBoardClient): McpServer {
   return server;
 }
 
-export type { AgentBoardClient, User };
+export type { AgentBoardClient, BoardDetail, BoardSummary, Comment, Task, User };
