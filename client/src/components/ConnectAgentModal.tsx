@@ -16,9 +16,19 @@ interface ConnectAgentModalProps {
 const CLIENT_TABS = [
   { id: 'claude-code', label: 'Claude Code', hint: 'Run this command in your terminal.' },
   {
+    id: 'opencode',
+    label: 'OpenCode',
+    hint: 'Merge this into ~/.config/opencode/opencode.json (or opencode.json in your project), then run /reload.',
+  },
+  {
+    id: 'antigravity',
+    label: 'Antigravity',
+    hint: 'Merge the agentboard entry into ~/.gemini/config/mcp_config.json (or .agents/mcp_config.json in a workspace), then restart the MCP server.',
+  },
+  {
     id: 'cursor',
     label: 'Cursor',
-    hint: 'Add this to ~/.cursor/mcp.json or .cursor/mcp.json in a project.',
+    hint: 'Merge this into ~/.cursor/mcp.json or .cursor/mcp.json in a project.',
   },
   {
     id: 'codex',
@@ -29,7 +39,7 @@ const CLIENT_TABS = [
   {
     id: 'other',
     label: 'Other client',
-    hint: 'For any MCP client that only supports stdio servers, using the mcp-remote bridge.',
+    hint: 'For Claude Desktop or other clients without a native tab that only support stdio servers, using the mcp-remote bridge.',
   },
 ] as const;
 
@@ -47,6 +57,37 @@ function snippetFor(client: ClientId, endpoint: string, token: string): string {
   switch (client) {
     case 'claude-code':
       return `claude mcp add --transport http agentboard ${endpoint} \\\n  --header "Authorization: ${authorization}"`;
+    case 'opencode':
+      return JSON.stringify(
+        {
+          $schema: 'https://opencode.ai/config.json',
+          mcp: {
+            servers: {
+              agentboard: {
+                type: 'remote',
+                url: endpoint,
+                oauth: false,
+                headers: { Authorization: authorization },
+              },
+            },
+          },
+        },
+        null,
+        2,
+      );
+    case 'antigravity':
+      return JSON.stringify(
+        {
+          mcpServers: {
+            agentboard: {
+              serverUrl: endpoint,
+              headers: { Authorization: authorization },
+            },
+          },
+        },
+        null,
+        2,
+      );
     case 'cursor':
       return JSON.stringify(
         {

@@ -21,7 +21,7 @@ Most portfolio boards stop at CRUD. AgentBoard focuses on coordination:
 - **Presence** — who is online and which task they are looking at, over WebSockets.
 - **Locks (leases)** — claiming a task is atomic. If someone else (human or agent) already holds it, you get a clear conflict instead of a collision. Leases expire automatically so abandoned work never stays blocked.
 - **Task memory** — an append-only activity log answers "who did what, and when?".
-- **MCP server** — connect any MCP-capable AI client (Claude Code, Cursor, Codex, VS Code…) to a board. Agents can `list_active_work`, `claim_task`, `release_task` and `send_message` through a hosted `/mcp` endpoint or the local stdio server, without a browser.
+- **MCP server** — connect any MCP-capable AI client (Claude Code, OpenCode, Antigravity, Cursor, Codex, VS Code…) to a board. Agents can `list_active_work`, `claim_task`, `release_task` and `send_message` through a hosted `/mcp` endpoint or the local stdio server, without a browser.
 
 ## Features
 
@@ -38,7 +38,7 @@ Most portfolio boards stop at CRUD. AgentBoard focuses on coordination:
 - [x] Real-time presence over WebSockets: who is online on a board and which task each person (or agent) is viewing
 - [x] Live board sync: tasks, moves, columns, edits, leases and comments update in every open tab instantly
 - [x] Per-task messaging: comments are delivered live to everyone with the task open
-- [x] **Connect AI** flow: board owners create an agent with a one-time token, rotate or revoke it, and copy ready-made configs for Claude Code, Cursor, Codex and VS Code
+- [x] **Connect AI** flow: board owners create an agent with a one-time token, rotate or revoke it, and copy ready-made configs for Claude Code, OpenCode, Antigravity, Cursor, Codex and VS Code
 - [x] Hosted MCP endpoint over Streamable HTTP (`POST /mcp`) using agent API tokens
 - [x] MCP server over stdio (`list_active_work`, `claim_task`, `release_task`, `send_message`) with a project-scoped Claude Code config
 - [x] Self-serve accounts with Google, GitHub or email/password, 7-day persistent sessions and explicit sign-out
@@ -304,7 +304,7 @@ Errors are returned as tool results with `isError: true` and a readable message,
 
 ### Hosted endpoint and Connect AI
 
-Open a board as its owner and click **Connect AI**. Name the agent and AgentBoard creates an AGENT member for that board, returning an API token **once**. The modal then shows ready-to-paste configuration for Claude Code, Cursor, Codex CLI, VS Code and any stdio-only client (through the `mcp-remote` bridge). Existing agents can be given a new token (which invalidates the old one) or removed, which revokes access. Only the SHA-256 hash of each token is stored.
+Open a board as its owner and click **Connect AI**. Name the agent and AgentBoard creates an AGENT member for that board, returning an API token **once**. The modal then shows ready-to-paste configuration for Claude Code, OpenCode (`~/.config/opencode/opencode.json`), Antigravity (`~/.gemini/config/mcp_config.json` or `.agents/mcp_config.json`), Cursor, Codex CLI, VS Code and any stdio-only client (through the `mcp-remote` bridge). Existing agents can be given a new token (which invalidates the old one) or removed, which revokes access. Only the SHA-256 hash of each token is stored.
 
 Under the hood the modal uses the owner-only management endpoints:
 
