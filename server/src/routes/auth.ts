@@ -8,6 +8,8 @@ import {
   sessionCookieOptions,
   verifyPassword,
 } from '../lib/auth.js';
+import { DEMO_EMAIL } from '../lib/demo.js';
+import { env } from '../lib/env.js';
 import { AppError } from '../lib/errors.js';
 import {
   buildAuthorizeUrl,
@@ -47,6 +49,11 @@ authRouter.post('/register', async (req, res) => {
 
 authRouter.post('/login', async (req, res) => {
   const { email, password } = loginSchema.parse(req.body);
+
+  // The local development demo account is never valid in production.
+  if (env.NODE_ENV === 'production' && email === DEMO_EMAIL) {
+    throw new AppError(401, 'INVALID_CREDENTIALS', 'Invalid email or password');
+  }
 
   const account = await prisma.user.findUnique({
     where: { email },

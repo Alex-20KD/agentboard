@@ -111,12 +111,6 @@ export function AuthPage({ mode }: AuthPageProps) {
     }
   };
 
-  const fillDemo = () => {
-    setEmail('demo@agentboard.dev');
-    setPassword('demo12345');
-    setError(null);
-  };
-
   return (
     <div className="auth-page">
       <section className="auth-showcase">
@@ -178,7 +172,7 @@ export function AuthPage({ mode }: AuthPageProps) {
                 })}
               </div>
               <div className="auth-divider">
-                <span>or use email</span>
+                <span>or continue with email</span>
               </div>
             </>
           )}
@@ -234,19 +228,6 @@ export function AuthPage({ mode }: AuthPageProps) {
               {busy ? 'Please wait…' : mode === 'login' ? 'Sign in' : 'Create account'}
             </button>
           </form>
-
-          {mode === 'login' && (
-            <div className="demo-hint">
-              <p>
-                <strong>Just browsing?</strong> Use the demo account:
-                <br />
-                <code>demo@agentboard.dev</code> / <code>demo12345</code>
-              </p>
-              <button type="button" className="btn btn-secondary btn-sm" onClick={fillDemo}>
-                Fill demo credentials
-              </button>
-            </div>
-          )}
 
           <p className="auth-switch">
             {mode === 'login' ? (

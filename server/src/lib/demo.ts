@@ -1,5 +1,6 @@
 import type { Prisma, PrismaClient } from '../generated/prisma/client.js';
 import { hashApiToken, hashPassword } from './auth.js';
+import { env } from './env.js';
 import { prisma } from './prisma.js';
 
 export const DEMO_EMAIL = 'demo@agentboard.dev';
@@ -18,6 +19,10 @@ export function demoAgentToken(): string {
  * activity history. Runs inside the provided client/transaction.
  */
 export async function seedDemoData(db: Db): Promise<{ boardId: string; boardName: string }> {
+  if (env.NODE_ENV === 'production') {
+    throw new Error('Demo data is only available in local development and tests');
+  }
+
   const passwordHash = await hashPassword(DEMO_PASSWORD);
 
   const demo = await db.user.create({
@@ -192,8 +197,8 @@ export async function ensureDemoSeed(): Promise<{ seeded: boolean; boardId: stri
 
 /**
  * Wipes all board/user data and recreates the pristine demo in one
- * transaction. Used by `pnpm --filter server demo:reset`, the protected
- * `/api/admin/reset-demo` cron endpoint and tests.
+ * transaction. Local development and tests only; disabled in production so it
+ * can never delete real accounts.
  */
 export async function resetDemoData(): Promise<{ boardId: string; boardName: string }> {
   return prisma.$transaction(

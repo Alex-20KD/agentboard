@@ -19,9 +19,9 @@ function hasValidCronSecret(req: Request): boolean {
 }
 
 /**
- * Resets the public demo to its pristine seed. Vercel Cron calls this with
- * `Authorization: Bearer $CRON_SECRET`; the same guard protects manual calls.
- * Accepts GET (Vercel Cron) and POST.
+ * Local development and tests only. Resets the pristine demo seed. The
+ * `/api/admin/reset-demo` endpoint is disabled in production so real accounts
+ * and boards are never wiped.
  */
 adminRouter.all('/reset-demo', async (req, res) => {
   if (env.NODE_ENV === 'production') {

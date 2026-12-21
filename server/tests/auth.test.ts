@@ -16,8 +16,12 @@ describe('auth', () => {
 
     expect(res.body.user).toMatchObject({ email: 'alice@example.com', name: 'Alice', kind: 'HUMAN' });
     expect(res.body.user).not.toHaveProperty('passwordHash');
-    expect(res.headers['set-cookie']?.[0]).toContain('agentboard_session=');
-    expect(res.headers['set-cookie']?.[0]).toContain('HttpOnly');
+    const cookie = res.headers['set-cookie']?.[0] ?? '';
+    expect(cookie).toContain('agentboard_session=');
+    expect(cookie).toContain('HttpOnly');
+    expect(cookie).toContain('SameSite=Lax');
+    // Sessions persist for 7 days by default (SESSION_TTL_DAYS=7).
+    expect(cookie).toContain('Max-Age=604800');
 
     const me = await agent.get('/api/auth/me').expect(200);
     expect(me.body.user).toMatchObject({ id: res.body.user.id, name: 'Alice' });
@@ -43,12 +47,15 @@ describe('auth', () => {
   it('logs in and out', async () => {
     const agent = newAgent();
     const { payload } = await registerUser(agent, { email: 'bob@example.com' });
-    await agent.post('/api/auth/logout').expect(204);
+    const logout = await agent.post('/api/auth/logout').expect(204);
+    const cleared = logout.headers['set-cookie']?.[0] ?? '';
+    expect(cleared).toContain('agentboard_session=;');
+    expect(cleared).toMatch(/Expires=Thu, 01 Jan 1970/);
     const afterLogout = await agent.get('/api/auth/me').expect(200);
     expect(afterLogout.body.user).toBeNull();
     await agent.get('/api/boards').expect(401);
 
-    await agent
+    await newAgent()
       .post('/api/auth/login')
       .send({ email: 'bob@example.com', password: 'wrong-password' })
       .expect(401);

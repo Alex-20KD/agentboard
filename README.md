@@ -4,15 +4,15 @@
 
 **A real-time Kanban board where humans and AI agents coordinate work without stepping on each other.**
 
-[**Live demo**](https://agentboard-drab.vercel.app) · [Screenshots](#screenshots) · [API](#api-overview) · [MCP server](#mcp-server)
+[**Live app**](https://agentboard-drab.vercel.app) · [Screenshots](#screenshots) · [API](#api-overview) · [MCP server](#mcp-server)
 
 ![AgentBoard demo: a human and an AI agent coordinate on a live board](docs/demo.gif)
 
 AgentBoard is a full-stack portfolio project that explores a simple question: what does a task board look like when some of its users are AI agents? People and agents share the same boards, claim tasks through leases (locks), see each other's presence live, and leave an auditable trail of who did what and when. An included [MCP](https://modelcontextprotocol.io) server exposes the board as tools so agents like Claude Code can use it directly.
 
-> **Live demo:** <https://agentboard-drab.vercel.app>
+> **Live app:** <https://agentboard-drab.vercel.app>
 >
-> Sign in with **`demo@agentboard.dev` / `demo12345`** (or click **Fill demo credentials** on the login page), or use **Continue with GitHub / Google** when those OAuth providers are configured on the deployment. The seeded AI agent works with the API token **`agentboard-demo-agent-token`**. The public instance wipes visitor data and restores the pristine demo every day at 04:00 UTC.
+> Sign in with **Continue with GitHub**, **Continue with Google**, or create an account with **email and password**. Sessions persist for **7 days** (`SESSION_TTL_DAYS`), survive page reloads and browser restarts, and end immediately when you click **Sign out**. Board owners can connect any MCP-capable AI agent to a board from **Connect AI**.
 
 ## Why this project
 
@@ -41,7 +41,8 @@ Most portfolio boards stop at CRUD. AgentBoard focuses on coordination:
 - [x] **Connect AI** flow: board owners create an agent with a one-time token, rotate or revoke it, and copy ready-made configs for Claude Code, Cursor, Codex and VS Code
 - [x] Hosted MCP endpoint over Streamable HTTP (`POST /mcp`) using agent API tokens
 - [x] MCP server over stdio (`list_active_work`, `claim_task`, `release_task`, `send_message`) with a project-scoped Claude Code config
-- [x] Demo user with periodic data reset in production
+- [x] Self-serve accounts with Google, GitHub or email/password, 7-day persistent sessions and explicit sign-out
+- [x] Local-only demo seed for development (never seeded or reset in production)
 - [x] Production deploy, CI pipeline, screenshots and demo GIF
 
 ## Tech stack
@@ -56,7 +57,7 @@ Most portfolio boards stop at CRUD. AgentBoard focuses on coordination:
 | Agent tool | Model Context Protocol server over stdio (`@modelcontextprotocol/sdk`) |
 | Tests      | Vitest + Supertest against a real PostgreSQL test database      |
 | CI         | GitHub Actions (Postgres 16 service, Node 22, pnpm)              |
-| Deploy     | Vercel Functions for REST + WebSockets, Neon Postgres, Vercel Cron |
+| Deploy     | Vercel Functions for REST + WebSockets, Neon Postgres           |
 
 ## Screenshots
 
@@ -112,7 +113,7 @@ pnpm dev
 - Web app: <http://localhost:5173>
 - API health check: <http://localhost:4000/api/health> (Vite proxies `/api` and `/ws` to the API in development)
 
-The seed creates a demo account with a sample board, two members (a human and an AI agent), five tasks (one leased by the agent), a seeded comment and activity history:
+For local development only, the seed creates a demo account with a sample board, two members (a human and an AI agent), five tasks (one leased by the agent), a seeded comment and activity history. Production never seeds demo data and has no scheduled reset:
 
 | Email                  | Password    | Role      |
 | ---------------------- | ----------- | --------- |
@@ -135,8 +136,8 @@ Server variables (`server/.env` locally, project environment on Vercel):
 | `DATABASE_URL_UNPOOLED`               | No       | Direct Neon connection used by the realtime listener when `REALTIME_DATABASE_URL` is unset      |
 | `SESSION_TTL_DAYS`                    | No       | Session lifetime in days. Default `7`                                                            |
 | `LOCK_TTL_MINUTES`                    | No       | Task lease duration in minutes. Default `30`                                                     |
-| `CRON_SECRET`                         | For reset | Bearer secret required by `/api/admin/reset-demo`, at least 16 characters                        |
-| `DEMO_AGENT_TOKEN`                    | No       | Token hashed for the seeded agent. Default `agentboard-demo-agent-token`                          |
+| `CRON_SECRET`                         | Local reset only | Bearer secret required by `/api/admin/reset-demo` outside production, at least 16 characters |
+| `DEMO_AGENT_TOKEN`                    | Local seed only | Token hashed for the seeded local agent. Default `agentboard-demo-agent-token`                |
 | `GITHUB_CLIENT_ID`                    | For GitHub | GitHub OAuth App client id. Set together with `GITHUB_CLIENT_SECRET`                          |
 | `GITHUB_CLIENT_SECRET`                | For GitHub | GitHub OAuth App client secret                                                               |
 | `GOOGLE_CLIENT_ID`                    | For Google | Google OAuth 2.0 web client id. Set together with `GOOGLE_CLIENT_SECRET`                     |
@@ -152,7 +153,7 @@ MCP server variables:
 
 ### OAuth sign-in (GitHub and Google)
 
-AgentBoard supports real OAuth 2.0 authorization-code sign-in with GitHub and Google. It is configuration-driven: a provider's button appears on the login and register pages only when both its client id and secret are set. Without credentials the app falls back to email/password, the demo account and the daily reset.
+AgentBoard supports real OAuth 2.0 authorization-code sign-in with GitHub and Google. It is configuration-driven: a provider's button appears on the login and register pages only when both its client id and secret are set. Without credentials the buttons are hidden and the app still works with email/password accounts; users can always create a new account from the login page.
 
 1. Create the OAuth application:
    - **GitHub:** Settings → Developer settings → OAuth Apps → New OAuth App.
@@ -168,6 +169,12 @@ How it works:
 - On callback the server validates `state`, exchanges the code for an access token, and fetches the profile (GitHub `/user` plus `/user/emails`; Google userinfo).
 - Only a provider email marked **verified** is accepted. A new account is created when none exists; an existing HUMAN account with that verified email is linked automatically. AGENT accounts are never linked by email.
 - Sign-in finishes by setting the same httpOnly `agentboard_session` cookie used by password login. Provider failures redirect to `/login?error=<CODE>` and the page shows a readable message.
+
+### Sessions and sign-out
+
+- Successful email/password, registration and OAuth sign-ins set an httpOnly `agentboard_session` JWT cookie (`SameSite=Lax`, `Secure` in production) with a sliding-free 7-day lifetime controlled by `SESSION_TTL_DAYS` (default `7`). Both the cookie `Max-Age` and the JWT expiry use this value, so users stay signed in across visits and browser restarts for up to 7 days.
+- Clicking **Sign out** calls `POST /api/auth/logout`, which clears the session cookie with a past expiry and redirects to `/login`. Protected routes reject the cleared session (`401` / redirect to `/login`), so the user must enter credentials or use an OAuth provider again.
+- The local demo account (`demo@agentboard.dev`) is rejected in production even if a row existed, and production no longer runs any seed or data-reset job.
 
 ### Scripts
 
@@ -195,7 +202,7 @@ docker exec agentboard-db createdb -U agentboard agentboard_test
 pnpm test
 ```
 
-Server tests cover authentication, boards, tasks, leases, WebSocket realtime behavior and the demo reset (21 tests). The MCP package tests the tools and the REST client in memory with the official MCP client (`InMemoryTransport`) and a fake API, so they need no database (6 tests).
+Server tests cover authentication, OAuth, sessions, boards, tasks, leases, agents/MCP, WebSocket realtime behavior and the local demo reset (40 tests). The MCP package tests the tools and the REST client in memory with the official MCP client (`InMemoryTransport`) and a fake API, so they need no database (6 tests).
 
 CI runs on every push to `main` and on pull requests (`.github/workflows/ci.yml`): a PostgreSQL 16 service, `pnpm install --frozen-lockfile`, migrations for both `agentboard` and `agentboard_test`, then `pnpm typecheck`, `pnpm lint`, `pnpm test` and `pnpm build`.
 
@@ -234,7 +241,7 @@ All endpoints are prefixed with `/api`. Authentication uses the `agentboard_sess
 | `POST`   | `/tasks/:id/claim`                      | Atomically claim / renew a task lease    |
 | `POST`   | `/tasks/:id/release`                    | Release your lease (or clear an expired one) |
 | `POST`   | `/tasks/:id/comments`                   | Add a comment                            |
-| `ALL`    | `/admin/reset-demo`                     | Reset the public demo (requires `Authorization: Bearer $CRON_SECRET`) |
+| `ALL`    | `/admin/reset-demo`                     | Local development and tests only (returns `404` in production; requires `Authorization: Bearer $CRON_SECRET`) |
 
 Access is membership-based: users only see boards they belong to, and non-members receive `404` so board ids cannot be probed.
 
@@ -344,11 +351,11 @@ pnpm --filter @agentboard/mcp build
 
 A project-scoped [`.mcp.json`](./.mcp.json) is committed at the repository root. It runs `mcp/dist/index.js` through `${CLAUDE_PROJECT_DIR}` and defaults to the local API URL and demo agent token, so after building the MCP package you only need to open Claude Code in the repository and approve the `agentboard` server when prompted (or check it with `/mcp`).
 
-To point it at the live demo instead, export the environment variables before starting Claude Code:
+To point it at a deployed board instead, create an agent for that board in the app (**Connect AI**) and use the token it shows:
 
 ```bash
 export AGENTBOARD_API_URL=https://agentboard-drab.vercel.app
-export AGENTBOARD_API_TOKEN=agentboard-demo-agent-token
+export AGENTBOARD_API_TOKEN=<your-agent-token>
 ```
 
 Or register it from the CLI:
@@ -356,7 +363,7 @@ Or register it from the CLI:
 ```bash
 claude mcp add agentboard \
   --env AGENTBOARD_API_URL=https://agentboard-drab.vercel.app \
-  --env AGENTBOARD_API_TOKEN=agentboard-demo-agent-token \
+  --env AGENTBOARD_API_TOKEN=<your-agent-token> \
   -- node "$(pwd)/mcp/dist/index.js"
 ```
 
@@ -364,7 +371,7 @@ You can also smoke-test the stdio server with the MCP Inspector:
 
 ```bash
 AGENTBOARD_API_URL=https://agentboard-drab.vercel.app \
-AGENTBOARD_API_TOKEN=agentboard-demo-agent-token \
+AGENTBOARD_API_TOKEN=<your-agent-token> \
   npx @modelcontextprotocol/inspector node mcp/dist/index.js
 ```
 
@@ -377,7 +384,7 @@ Production runs at <https://agentboard-drab.vercel.app>:
 - **Database** — Neon Postgres provisioned through the Vercel Marketplace, accessed with Prisma 7 and `@prisma/adapter-pg`. Migrations run with `pnpm --filter server db:deploy`.
 - **Multi-instance realtime** — Because serverless invocations do not share memory, presence is stored in Postgres and events fan out through `LISTEN/NOTIFY` on a direct connection (`REALTIME_DATABASE_URL` or `DATABASE_URL_UNPOOLED`).
 - **Hosted MCP endpoint** — `/mcp` is rewritten to the same Vercel Function as the API, so AI clients connect to `https://agentboard-drab.vercel.app/mcp` with an agent token and no local install.
-- **Scheduled demo reset** — Vercel Cron calls `GET /api/admin/reset-demo` every day at 04:00 UTC (`0 4 * * *`). Vercel sends `Authorization: Bearer $CRON_SECRET`; the route compares it in constant time and otherwise returns `401`.
+- **Persistent user data** — production accounts and boards are never wiped. There is no Vercel Cron job, and the local-only demo seed/reset helpers are disabled when `NODE_ENV=production`.
 
 Production environment variables:
 
@@ -387,22 +394,13 @@ Production environment variables:
 | `REALTIME_DATABASE_URL` / `DATABASE_URL_UNPOOLED` | Direct connection for `LISTEN/NOTIFY`                                         |
 | `JWT_SECRET`                         | At least 32 characters                                                                   |
 | `CLIENT_ORIGIN`                      | `https://agentboard-drab.vercel.app`                                                     |
-| `CRON_SECRET`                        | At least 16 characters; also configured as the Vercel Cron secret                       |
-| `DEMO_AGENT_TOKEN`                   | Token hashed for the seeded agent (`agentboard-demo-agent-token` on the live demo)      |
+| `SESSION_TTL_DAYS`                   | Optional; session lifetime in days. Defaults to 7                                      |
 | `LOCK_TTL_MINUTES`                   | Optional; defaults to 30                                                                |
-| `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | Optional; enables the GitHub sign-in button when both are set                    |
-| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Optional; enables the Google sign-in button when both are set                    |
+| `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | Required for GitHub sign-in; button hidden unless both are set                    |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Required for Google sign-in; button hidden unless both are set                    |
 | `OAUTH_CALLBACK_BASE_URL`            | Optional; public API origin for callbacks. Defaults to `CLIENT_ORIGIN`                  |
 
-Pushes to `main` deploy automatically. You can also reset the live demo manually:
-
-```bash
-curl -X POST \
-  -H "Authorization: Bearer $CRON_SECRET" \
-  https://agentboard-drab.vercel.app/api/admin/reset-demo
-```
-
-The reset wipes all users and boards and recreates the pristine demo seed (one board, two members, five tasks, a seeded agent lease and comment). Existing sessions are invalidated because user ids change. Locally, the same operation is available as `pnpm --filter server demo:reset`.
+Pushes to `main` deploy automatically. Production intentionally has no demo reset endpoint or cron job: `/api/admin/reset-demo` returns `404` in production. Locally, `pnpm --filter server demo:reset` is still available for development and recreates the local sample board.
 
 ## Project structure
 
@@ -412,7 +410,7 @@ agentboard/
 ├── .mcp.json                   # Project-scoped Claude Code config for the MCP server
 ├── api/server.ts               # Vercel Function entry point (REST + WebSockets)
 ├── docs/                       # Demo GIF and production screenshots
-├── vercel.json                 # Build, function config, rewrites for /api and /ws, cron
+├── vercel.json                 # Build, function config, rewrites for /api, /mcp and /ws
 ├── client/                     # React + TypeScript web app (Vite)
 │   ├── public/
 │   └── src/
@@ -461,9 +459,10 @@ Task ordering uses a `1000`-point position gap; moves compute a midpoint between
 
 1. **Week 1 — Solid foundation:** auth, data model, boards and tasks, drag & drop. ✅
 2. **Week 2 — Real time:** presence, per-task messaging, locks, activity log. ✅
-3. **Week 3 — MCP and delivery:** MCP server, production deploy, demo user with scheduled reset, tests, CI, English docs, screenshots and demo GIF. ✅
+3. **Week 3 — MCP and delivery:** MCP server, production deploy, tests, CI, English docs, screenshots and demo GIF. ✅
 4. **Week 4 — Production auth:** real GitHub and Google OAuth sign-in with verified-email linking, when provider credentials are configured. ✅
 5. **Week 5 — Bring your own AI:** hosted MCP endpoint, per-board agent identities with one-time tokens, token rotation/revocation and the Connect AI flow with copy-paste client configs. ✅
+6. **Week 6 — Production hardening:** removed demo login from production, protected real accounts from scheduled resets, 7-day persistent sessions and verified sign-out. ✅
 
 ## License
 
