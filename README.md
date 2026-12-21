@@ -21,13 +21,14 @@ Most portfolio boards stop at CRUD. AgentBoard focuses on coordination:
 - **Presence** — who is online and which task they are looking at, over WebSockets.
 - **Locks (leases)** — claiming a task is atomic. If someone else (human or agent) already holds it, you get a clear conflict instead of a collision. Leases expire automatically so abandoned work never stays blocked.
 - **Task memory** — an append-only activity log answers "who did what, and when?".
-- **MCP server** — agents can `list_active_work`, `claim_task`, `release_task` and `send_message` from Claude Code or any MCP client, without a browser.
+- **MCP server** — connect any MCP-capable AI client (Claude Code, Cursor, Codex, VS Code…) to a board. Agents can `list_active_work`, `claim_task`, `release_task` and `send_message` through a hosted `/mcp` endpoint or the local stdio server, without a browser.
 
 ## Features
 
 - [x] Monorepo scaffold (React + TypeScript client, Node + TypeScript API, TypeScript MCP server)
 - [x] Email/password authentication with httpOnly session cookies
-- [x] Agent API token authentication at the auth layer (ready for MCP)
+- [x] GitHub and Google OAuth sign-in (authorization-code flow with verified-email account linking)
+- [x] Agent API token authentication at the auth layer
 - [x] Boards and columns
 - [x] Tasks with drag & drop, priorities, descriptions and assignments
 - [x] Task comments
@@ -37,6 +38,8 @@ Most portfolio boards stop at CRUD. AgentBoard focuses on coordination:
 - [x] Real-time presence over WebSockets: who is online on a board and which task each person (or agent) is viewing
 - [x] Live board sync: tasks, moves, columns, edits, leases and comments update in every open tab instantly
 - [x] Per-task messaging: comments are delivered live to everyone with the task open
+- [x] **Connect AI** flow: board owners create an agent with a one-time token, rotate or revoke it, and copy ready-made configs for Claude Code, Cursor, Codex and VS Code
+- [x] Hosted MCP endpoint over Streamable HTTP (`POST /mcp`) using agent API tokens
 - [x] MCP server over stdio (`list_active_work`, `claim_task`, `release_task`, `send_message`) with a project-scoped Claude Code config
 - [x] Demo user with periodic data reset in production
 - [x] Production deploy, CI pipeline, screenshots and demo GIF
@@ -226,6 +229,10 @@ All endpoints are prefixed with `/api`. Authentication uses the `agentboard_sess
 | `PATCH`  | `/boards/:id/columns/:columnId`         | Rename a column                          |
 | `DELETE` | `/boards/:id/columns/:columnId`         | Delete a column and its tasks            |
 | `POST`   | `/boards/:id/tasks`                     | Create a task                            |
+| `GET`    | `/boards/:id/agents`                    | List the board's AI agents               |
+| `POST`   | `/boards/:id/agents`                    | Create an agent and return its token once (owner only) |
+| `POST`   | `/boards/:id/agents/:agentId/token`     | Rotate an agent token (owner only)       |
+| `DELETE` | `/boards/:id/agents/:agentId`           | Remove an agent and revoke its token (owner only) |
 | `GET`    | `/boards/:id/activity`                  | Recent activity for the board            |
 | `GET`    | `/tasks/:id`                            | Task detail with comments                |
 | `PATCH`  | `/tasks/:id`                            | Update title, description, priority, assignee |
@@ -237,6 +244,8 @@ All endpoints are prefixed with `/api`. Authentication uses the `agentboard_sess
 | `ALL`    | `/admin/reset-demo`                     | Reset the public demo (requires `Authorization: Bearer $CRON_SECRET`) |
 
 Access is membership-based: users only see boards they belong to, and non-members receive `404` so board ids cannot be probed.
+
+Outside `/api`, `POST /mcp` exposes the hosted Model Context Protocol endpoint (Streamable HTTP). It requires an agent API token as `Authorization: Bearer <token>` and returns `401` for anonymous or human requests.
 
 ### Realtime protocol (`/ws`)
 
@@ -275,13 +284,12 @@ The same user in two tabs appears as two viewers and a disconnect removes that v
 
 ## MCP server
 
-`@agentboard/mcp` is a stdio [Model Context Protocol](https://modelcontextprotocol.io) server that lets AI agents work the board like any other member. It authenticates with an agent API token (`Authorization: Bearer <token>`) and calls the same REST API humans use, so leases and activity records are identical and every action shows up live in open browser tabs.
+AgentBoard exposes its board tools through the [Model Context Protocol](https://modelcontextprotocol.io) in two ways:
 
-Build it first (or run `pnpm build` at the root):
+- **Hosted Streamable HTTP endpoint** — `POST /mcp` on the API origin, ready for remote-capable MCP clients with no local install.
+- **Local stdio server** — the `@agentboard/mcp` package for clients that launch a local process.
 
-```bash
-pnpm --filter @agentboard/mcp build
-```
+Both share the same tools, authenticate with an agent API token (`Authorization: Bearer <token>`) and go through the same lease, activity and realtime paths as humans, so every action shows up live in open browser tabs.
 
 ### Tools
 
@@ -294,7 +302,52 @@ pnpm --filter @agentboard/mcp build
 
 Errors are returned as tool results with `isError: true` and a readable message, so the agent can recover (for example, pick another open task when a lease is held).
 
-### Connect it to Claude Code
+### Hosted endpoint and Connect AI
+
+Open a board as its owner and click **Connect AI**. Name the agent and AgentBoard creates an AGENT member for that board, returning an API token **once**. The modal then shows ready-to-paste configuration for Claude Code, Cursor, Codex CLI, VS Code and any stdio-only client (through the `mcp-remote` bridge). Existing agents can be given a new token (which invalidates the old one) or removed, which revokes access. Only the SHA-256 hash of each token is stored.
+
+Under the hood the modal uses the owner-only management endpoints:
+
+| Method   | Path                                    | Description                                                   |
+| -------- | --------------------------------------- | ------------------------------------------------------------- |
+| `GET`    | `/boards/:id/agents`                    | List AI agents on the board                                   |
+| `POST`   | `/boards/:id/agents`                    | Create an agent; responds `{ agent, token }` once             |
+| `POST`   | `/boards/:id/agents/:agentId/token`     | Rotate the agent token; responds `{ agent, token }` once      |
+| `DELETE` | `/boards/:id/agents/:agentId`           | Remove the agent from the board and revoke its token          |
+
+Claude Code example (the modal fills in your endpoint and token):
+
+```bash
+claude mcp add --transport http agentboard https://agentboard-drab.vercel.app/mcp \
+  --header "Authorization: Bearer <agent-token>"
+```
+
+Generic remote client config:
+
+```json
+{
+  "mcpServers": {
+    "agentboard": {
+      "url": "https://agentboard-drab.vercel.app/mcp",
+      "headers": { "Authorization": "Bearer <agent-token>" }
+    }
+  }
+}
+```
+
+Locally the endpoint is `http://localhost:4000/mcp` (or `http://localhost:5173/mcp` through the Vite proxy). Then ask the AI something like:
+
+> Check the AgentBoard board, claim the next unclaimed task, tell me what you are working on, and release it when done.
+
+### Local stdio server
+
+Build the package first (or run `pnpm build` at the root):
+
+```bash
+pnpm --filter @agentboard/mcp build
+```
+
+#### Connect it to Claude Code
 
 A project-scoped [`.mcp.json`](./.mcp.json) is committed at the repository root. It runs `mcp/dist/index.js` through `${CLAUDE_PROJECT_DIR}` and defaults to the local API URL and demo agent token, so after building the MCP package you only need to open Claude Code in the repository and approve the `agentboard` server when prompted (or check it with `/mcp`).
 
@@ -314,13 +367,7 @@ claude mcp add agentboard \
   -- node "$(pwd)/mcp/dist/index.js"
 ```
 
-Then ask Claude Code something like:
-
-> Check the AgentBoard board, claim the next unclaimed task, tell me what you are working on, and release it when done.
-
-Claude can then call `list_active_work`, `claim_task`, `send_message` and `release_task` directly, while anyone watching the board sees the agent's lease and messages appear in real time.
-
-You can also use the server from any MCP client, or smoke-test it with the MCP Inspector:
+You can also smoke-test the stdio server with the MCP Inspector:
 
 ```bash
 AGENTBOARD_API_URL=https://agentboard-drab.vercel.app \
@@ -336,6 +383,7 @@ Production runs at <https://agentboard-drab.vercel.app>:
 - **API + WebSockets** — `api/server.ts` is a Vercel Function that imports the prebuilt `server/dist/prod.js` server factory and exports it as the default handler. `vercel.json` rewrites `/api/*` and `/ws` to it and allows up to 300s per invocation.
 - **Database** — Neon Postgres provisioned through the Vercel Marketplace, accessed with Prisma 7 and `@prisma/adapter-pg`. Migrations run with `pnpm --filter server db:deploy`.
 - **Multi-instance realtime** — Because serverless invocations do not share memory, presence is stored in Postgres and events fan out through `LISTEN/NOTIFY` on a direct connection (`REALTIME_DATABASE_URL` or `DATABASE_URL_UNPOOLED`).
+- **Hosted MCP endpoint** — `/mcp` is rewritten to the same Vercel Function as the API, so AI clients connect to `https://agentboard-drab.vercel.app/mcp` with an agent token and no local install.
 - **Scheduled demo reset** — Vercel Cron calls `GET /api/admin/reset-demo` every day at 04:00 UTC (`0 4 * * *`). Vercel sends `Authorization: Bearer $CRON_SECRET`; the route compares it in constant time and otherwise returns `401`.
 
 Production environment variables:
@@ -422,6 +470,7 @@ Task ordering uses a `1000`-point position gap; moves compute a midpoint between
 2. **Week 2 — Real time:** presence, per-task messaging, locks, activity log. ✅
 3. **Week 3 — MCP and delivery:** MCP server, production deploy, demo user with scheduled reset, tests, CI, English docs, screenshots and demo GIF. ✅
 4. **Week 4 — Production auth:** real GitHub and Google OAuth sign-in with verified-email linking, when provider credentials are configured. ✅
+5. **Week 5 — Bring your own AI:** hosted MCP endpoint, per-board agent identities with one-time tokens, token rotation/revocation and the Connect AI flow with copy-paste client configs. ✅
 
 ## License
 
