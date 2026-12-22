@@ -6,6 +6,7 @@ import helmet from 'helmet';
 import { authenticate } from './lib/auth.js';
 import { env } from './lib/env.js';
 import { errorHandler, notFoundHandler } from './lib/errors.js';
+import { prisma } from './lib/prisma.js';
 import { rateLimit } from './lib/rate-limit.js';
 import { adminRouter } from './routes/admin.js';
 import { agentsRouter } from './routes/agents.js';
@@ -59,11 +60,21 @@ export function createApp() {
   );
   app.use(authenticate);
 
-  app.get('/api/health', (_req, res) => {
-    res.json({
-      status: 'ok',
+  app.get('/api/health', async (_req, res) => {
+    let database: 'ok' | 'error' = 'ok';
+    try {
+      await prisma.$queryRaw`SELECT 1`;
+    } catch (error) {
+      database = 'error';
+      console.error('Health check database probe failed:', error);
+    }
+
+    const healthy = database === 'ok';
+    res.status(healthy ? 200 : 503).json({
+      status: healthy ? 'ok' : 'error',
       service: 'agentboard-api',
       timestamp: new Date().toISOString(),
+      checks: { database },
     });
   });
 

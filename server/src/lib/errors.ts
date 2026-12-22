@@ -1,6 +1,8 @@
 import type { ErrorRequestHandler, RequestHandler } from 'express';
 import { ZodError } from 'zod';
 
+import { recordServerError } from './error-log.js';
+
 export class AppError extends Error {
   readonly status: number;
   readonly code: string;
@@ -19,7 +21,7 @@ export const notFoundHandler: RequestHandler = (_req, res) => {
   res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Route not found' } });
 };
 
-export const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
+export const errorHandler: ErrorRequestHandler = async (err, req, res, _next) => {
   if (err instanceof AppError) {
     res.status(err.status).json({
       error: {
@@ -51,5 +53,11 @@ export const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
   }
 
   console.error('Unhandled error:', err);
-  res.status(500).json({ error: { code: 'INTERNAL_ERROR', message: 'Something went wrong' } });
+  await recordServerError(err, {
+    method: req.method,
+    path: req.originalUrl.split('?')[0],
+  });
+  if (!res.headersSent) {
+    res.status(500).json({ error: { code: 'INTERNAL_ERROR', message: 'Something went wrong' } });
+  }
 };

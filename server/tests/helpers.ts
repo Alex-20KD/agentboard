@@ -8,7 +8,7 @@ type TestAgent = ReturnType<typeof request.agent>;
 
 export async function resetDatabase() {
   await prisma.$executeRawUnsafe(
-    'TRUNCATE TABLE "RealtimePresence", "ActivityLog", "Comment", "Task", "columns", "BoardMember", "Board", "EmailToken", "RateLimitBucket", "User" RESTART IDENTITY CASCADE',
+    'TRUNCATE TABLE "ErrorEvent", "RealtimePresence", "ActivityLog", "Comment", "Task", "columns", "BoardMember", "Board", "EmailToken", "RateLimitBucket", "User" RESTART IDENTITY CASCADE',
   );
 }
 

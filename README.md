@@ -47,6 +47,7 @@ Most portfolio boards stop at CRUD. AgentBoard focuses on coordination:
 - [x] Automatic card tracking: `track_task` creates/moves cards by board and column name (To do → In progress → Done) with realtime updates, plus an agent workflow documented in [`AGENTS.md`](./AGENTS.md)
 - [x] Security headers: Helmet on the API (CSP `default-src 'none'`, HSTS in production, frame denial) and CSP/HSTS/Permissions-Policy for the static web app in `vercel.json`
 - [x] Self-serve accounts with Google, GitHub or email/password, 7-day persistent sessions and explicit sign-out
+- [x] Production operations: `/api/health` with a database probe, Postgres-backed error tracking (`ErrorEvent` + cron-protected admin endpoints), a 10-minute uptime/error monitor via GitHub Actions that opens and closes GitHub issues, nightly `pg_dump` backups to Neon Object Storage and Neon instant restore (PITR)
 - [x] Local-only demo seed for development (never seeded or reset in production)
 - [x] Production deploy, CI pipeline, screenshots and demo GIF
 
@@ -210,7 +211,7 @@ Behavior when configured:
 - If the limiter's database query fails, the request is allowed through and the error is logged, so a limiter outage does not lock everyone out of authentication.
 - The API uses Helmet: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, COOP/CORP, HSTS in production and a deny-all CSP appropriate for JSON responses. The static web app receives its CSP (`script-src 'self'`, `connect-src 'self' ws: wss:`, `frame-ancestors 'none'`, …), HSTS and Permissions-Policy from `vercel.json`. If you host the web app on another platform, configure equivalent headers there.
 - Rate limiting is disabled only in the automated test setup (`RATE_LIMIT_ENABLED=false`); dedicated tests enable it to verify `429` behavior.
-- Operational checklist for a public deployment: confirm Neon automated backups/PITR, add an uptime/error monitor (for example Better Stack or Sentry), and keep `JWT_SECRET` and database credentials in the platform's secret store.
+- Production operations (health checks, error tracking, uptime alerts and backups) are automated as described in [Operations: monitoring and backups](#operations-monitoring-and-backups). Keep `JWT_SECRET`, `CRON_SECRET` and database credentials in the platform's secret store.
 
 ### Scripts
 
@@ -238,9 +239,9 @@ docker exec agentboard-db createdb -U agentboard agentboard_test
 pnpm test
 ```
 
-Server tests cover authentication, OAuth, sessions and server-side revocation, rate limiting, security headers, optional email verification/password reset, boards, tasks, leases, agents/MCP (including card tracking with `track_task`), WebSocket realtime behavior and the local demo reset (49 tests). The MCP package tests the tools and the REST client in memory with the official MCP client (`InMemoryTransport`) and a fake API, so they need no database (9 tests).
+Server tests cover authentication, OAuth, sessions and server-side revocation, rate limiting, security headers, optional email verification/password reset, boards, tasks, leases, agents/MCP (including card tracking with `track_task`), WebSocket realtime behavior, the local demo reset and production operations (health database probe, error capture/dedupe and cron-secret admin endpoints) (52 tests). The MCP package tests the tools and the REST client in memory with the official MCP client (`InMemoryTransport`) and a fake API, so they need no database (9 tests).
 
-CI runs on every push to `main` and on pull requests (`.github/workflows/ci.yml`): a PostgreSQL 16 service, `pnpm install --frozen-lockfile`, migrations for both `agentboard` and `agentboard_test`, then `pnpm typecheck`, `pnpm lint`, `pnpm test` and `pnpm build`.
+CI runs on every push to `main` and on pull requests (`.github/workflows/ci.yml`): a PostgreSQL 16 service, `pnpm install --frozen-lockfile`, migrations for both `agentboard` and `agentboard_test`, then `pnpm typecheck`, `pnpm lint`, `pnpm test` and `pnpm build`. The scheduled production workflows are `.github/workflows/ops-monitor.yml` (every 10 minutes) and `.github/workflows/db-backup.yml` (daily).
 
 ## API overview
 
@@ -453,18 +454,46 @@ Production environment variables:
 | `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | Required for GitHub sign-in; button hidden unless both are set                    |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Required for Google sign-in; button hidden unless both are set                    |
 | `OAUTH_CALLBACK_BASE_URL`            | Optional; public API origin for callbacks. Defaults to `CLIENT_ORIGIN`                  |
+| `CRON_SECRET`                        | Optional in code, set in production: protects the admin ops endpoints and ops workflows |
 
 Pushes to `main` deploy automatically. Production intentionally has no demo reset endpoint or cron job: `/api/admin/reset-demo` returns `404` in production. Locally, `pnpm --filter server demo:reset` is still available for development and recreates the local sample board.
+
+## Operations: monitoring and backups
+
+Production is covered by three complementary layers:
+
+### Uptime and error monitoring
+
+- `GET /api/health` probes PostgreSQL with `SELECT 1` and returns `200` with `checks.database: "ok"`, or `503` with `checks.database: "error"` when the database is unreachable. It is safe to poll from external monitors.
+- Unhandled API errors (HTTP 500) are persisted to the `ErrorEvent` table grouped by a stable fingerprint (volatile ids and numbers normalized; connection strings and bearer tokens redacted). Repeated failures increment `count`, and a resolved error that happens again reopens automatically. Request bodies and headers are never stored.
+- Ops endpoints, protected with `Authorization: Bearer $CRON_SECRET`:
+  - `GET /api/admin/errors?status=unresolved|resolved|all` — counts and recent error groups, including stack, request method and path.
+  - `POST /api/admin/errors/resolve` with `{}` (all unresolved) or `{"id": "<uuid>"}` — mark fixed errors as resolved.
+- `.github/workflows/ops-monitor.yml` runs every 10 minutes and on demand. `scripts/ops-monitor.mjs` checks the static web app, `/api/health` and unresolved errors, then opens or updates a single GitHub issue labeled `ops-alert` while something fails and comments/closes it after recovery. A failing check also marks the workflow run as failed so GitHub notifies the repository owner. It requires the `OPS_CRON_SECRET` repository secret (same value as `CRON_SECRET`).
+- GitHub delays scheduled runs under load and disables schedules after 60 days without repository activity; for 24/7 paging, point an external monitor (Better Stack, Sentry, etc.) at `/api/health` as well.
+
+### Database backups
+
+- **Neon instant restore (PITR)** is enabled automatically on every Neon plan. Production runs on the Neon **Free** plan (`agentboard-db`, provisioned through the Vercel Marketplace): 6-hour history window capped at 1 GB, plus 1 manual snapshot. Longer windows and scheduled snapshots require upgrading the Neon plan; the history window is configured in Neon Console → Project → Settings → Postgres.
+- **Nightly logical backups** complement PITR so a copy lives outside Neon and covers more than 6 hours: `.github/workflows/db-backup.yml` runs daily at 04:23 UTC and on demand, executing `scripts/backup-database.sh`. The script dumps the database with `pg_dump --format=custom`, validates the archive with `pg_restore --list`, uploads it to Neon Object Storage (S3-compatible) bucket `agentboard-backups` under `agentboard/YYYY/MM/agentboard-<timestamp>.dump`, verifies the uploaded size and prunes backups older than 30 days.
+- GitHub configuration for the backup workflow: secrets `BACKUP_DATABASE_URL` (direct/unpooled Neon connection string), `BACKUP_S3_ENDPOINT_URL`, `BACKUP_S3_ACCESS_KEY_ID`, `BACKUP_S3_SECRET_ACCESS_KEY`, `BACKUP_S3_REGION` and optional variable `BACKUP_S3_BUCKET` (defaults to `agentboard-backups`).
+- Restore a dump with PostgreSQL 18 client tools: `pg_restore --clean --if-exists --no-owner --dbname "$DATABASE_URL" backup.dump` (or use the `postgres:18-alpine` image if your local tools are older). For point-in-time restore, use Neon Console → Restore / instant restore at the desired timestamp.
 
 ## Project structure
 
 ```text
 agentboard/
-├── .github/workflows/ci.yml    # CI: Postgres 16 service, typecheck, lint, test, build
+├── .github/workflows/
+│   ├── ci.yml                  # CI: Postgres 16 service, typecheck, lint, test, build
+│   ├── ops-monitor.yml         # Uptime/error monitor every 10 min, opens/closes ops-alert issues
+│   └── db-backup.yml           # Nightly pg_dump to Neon Object Storage (30-day retention)
 ├── .mcp.json                   # Project-scoped Claude Code config for the MCP server
 ├── AGENTS.md                   # AI agent workflow: track cards via MCP + repo conventions
 ├── api/server.ts               # Vercel Function entry point (REST + WebSockets)
 ├── docs/                       # Demo GIF and production screenshots
+├── scripts/
+│   ├── ops-monitor.mjs         # Zero-dependency production probe + GitHub issue alerting
+│   └── backup-database.sh      # pg_dump -> validate -> upload to S3-compatible storage
 ├── vercel.json                 # Build, function config, rewrites for /api, /mcp and /ws
 ├── client/                     # React + TypeScript web app (Vite)
 │   ├── public/
@@ -476,7 +505,7 @@ agentboard/
 │       └── pages/              # Auth, boards dashboard, board view
 ├── server/                     # Express + TypeScript API and WebSocket hub
 │   ├── prisma/
-│   │   ├── schema.prisma       # Users, boards, columns, tasks, comments, activity, presence
+│   │   ├── schema.prisma       # Users, boards, columns, tasks, comments, activity, presence, errors
 │   │   ├── migrations/
 │   │   ├── seed.ts             # Idempotent local seed
 │   │   └── reset-demo.ts       # Local demo reset script
@@ -507,6 +536,7 @@ agentboard/
 - **Comment** — threaded on a task with author and timestamp.
 - **ActivityLog** — append-only record of `board.*`, `column.*`, `task.*` and `comment.*` actions with JSON metadata.
 - **RealtimePresence** — one row per open WebSocket connection (board, user, optional viewing task, heartbeat) shared by all API instances.
+- **ErrorEvent** — unhandled API errors grouped by fingerprint with `count`, first/last seen timestamps and `resolvedAt`, reviewed through the cron-secret admin endpoints and surfaced by the ops monitor.
 
 Task ordering uses a `1000`-point position gap; moves compute a midpoint between neighbours (or take an index on the server) so reordering is a single-row update.
 

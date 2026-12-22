@@ -214,3 +214,22 @@ model RealtimePresence {
   @@index([updatedAt])
   @@map("RealtimePresence")
 }
+
+// Unhandled server errors captured by the API error handler, grouped by a
+// stable fingerprint. Read and resolved through the cron-secret-protected
+// admin endpoints used by the production ops monitor.
+model ErrorEvent {
+  id          String    @id @default(uuid()) @db.Uuid
+  fingerprint String    @unique
+  name        String
+  message     String    @db.Text
+  stack       String?   @db.Text
+  method      String?
+  path        String?
+  count       Int       @default(1)
+  firstSeenAt DateTime  @default(now())
+  lastSeenAt  DateTime  @default(now())
+  resolvedAt  DateTime?
+
+  @@index([resolvedAt, lastSeenAt])
+}
