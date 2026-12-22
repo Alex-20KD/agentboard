@@ -24,6 +24,8 @@ const OAUTH_ERRORS: Record<string, string> = {
     'Your provider account has no verified email address, so it cannot be used to sign in.',
   OAUTH_EMAIL_CONFLICT:
     'That email belongs to an agent account. Sign in with a different provider account.',
+  OAUTH_ACCOUNT_LINK_REQUIRED:
+    'An account with this email already exists. Sign in with your email and password instead.',
   OAUTH_PROVIDER_UNAVAILABLE: 'Could not reach the sign-in provider. Please try again.',
   OAUTH_PROVIDER_ERROR: 'The sign-in provider rejected the request. Please try again.',
   OAUTH_TOKEN_EXCHANGE_FAILED: 'The sign-in provider rejected the request. Please try again.',
@@ -53,6 +55,7 @@ export function AuthPage({ mode }: AuthPageProps) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [providers, setProviders] = useState<Provider[]>([]);
+  const [canResetPassword, setCanResetPassword] = useState(false);
 
   useEffect(() => {
     setError(null);
@@ -60,12 +63,19 @@ export function AuthPage({ mode }: AuthPageProps) {
 
   useEffect(() => {
     let cancelled = false;
-    api<{ providers: Provider[] }>('/api/auth/providers')
+    api<{
+      providers: Provider[];
+      features?: { passwordReset?: boolean; emailVerification?: boolean };
+    }>('/api/auth/providers')
       .then((res) => {
-        if (!cancelled) setProviders(res.providers ?? []);
+        if (cancelled) return;
+        setProviders(res.providers ?? []);
+        setCanResetPassword(Boolean(res.features?.passwordReset));
       })
       .catch(() => {
-        if (!cancelled) setProviders([]);
+        if (cancelled) return;
+        setProviders([]);
+        setCanResetPassword(false);
       });
     return () => {
       cancelled = true;
@@ -216,6 +226,12 @@ export function AuthPage({ mode }: AuthPageProps) {
                 required
               />
             </label>
+
+            {mode === 'login' && canResetPassword && (
+              <div className="auth-forgot-row">
+                <Link to="/forgot-password">Forgot your password?</Link>
+              </div>
+            )}
 
             {error && (
               <div className="form-error" role="alert">

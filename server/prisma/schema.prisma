@@ -29,17 +29,29 @@ enum Priority {
   URGENT
 }
 
+enum EmailTokenType {
+  EMAIL_VERIFICATION
+  PASSWORD_RESET
+}
+
 model User {
-  id           String   @id @default(uuid()) @db.Uuid
-  email        String   @unique
-  name         String
-  kind         UserKind @default(HUMAN)
-  passwordHash String?
-  apiTokenHash String?  @unique
-  githubId     String?  @unique
-  googleId     String?  @unique
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  id             String   @id @default(uuid()) @db.Uuid
+  email          String   @unique
+  name           String
+  kind           UserKind @default(HUMAN)
+  passwordHash   String?
+  apiTokenHash   String?  @unique
+  githubId       String?  @unique
+  googleId       String?  @unique
+  // True when ownership of the email was proven by an OAuth provider or an
+  // emailed verification / password-reset link. OAuth never auto-links into an
+  // unverified password account (prevents pre-hijacking).
+  emailVerified  Boolean  @default(false)
+  // Embedded in session JWTs; incrementing it revokes every existing session
+  // for the user on the server (sign-out, password reset).
+  sessionVersion Int      @default(0)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
 
   ownedBoards   Board[]        @relation("BoardOwner")
   memberships   BoardMember[]
@@ -49,6 +61,35 @@ model User {
   comments      Comment[]
   activities    ActivityLog[]
   presence      RealtimePresence[]
+  emailTokens   EmailToken[]
+}
+
+// Single-use, hashed tokens for email verification and password reset. Only
+// the SHA-256 hash is stored; the plaintext is sent by email and never logged.
+model EmailToken {
+  id        String         @id @default(uuid()) @db.Uuid
+  userId    String         @db.Uuid
+  type      EmailTokenType
+  tokenHash String         @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime       @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, type])
+  @@index([expiresAt])
+}
+
+// Fixed-window rate limit counters shared across serverless instances. Keys
+// include a hash of the client identifier and the current window, so expired
+// rows are simply deleted lazily.
+model RateLimitBucket {
+  key     String   @id
+  count   Int      @default(0)
+  resetAt DateTime
+
+  @@index([resetAt])
 }
 
 model Board {

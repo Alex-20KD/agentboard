@@ -3,8 +3,19 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { Router, type Response } from 'express';
 
 import { createAgentBoardToolClient } from '../lib/agent-tools-client.js';
+import { env } from '../lib/env.js';
+import { clientIp, rateLimit } from '../lib/rate-limit.js';
 
 export const mcpRouter = Router();
+
+const mcpRateLimiter = rateLimit({
+  scope: 'mcp',
+  windowMs: 60_000,
+  max: () => env.RATE_LIMIT_MCP_MAX,
+  identifier: (req) =>
+    req.user?.kind === 'AGENT' ? `agent:${req.user.id}` : `ip:${clientIp(req)}`,
+  message: 'MCP rate limit exceeded. Please retry shortly.',
+});
 
 function unauthorized(res: Response) {
   res
@@ -27,7 +38,7 @@ function unauthorized(res: Response) {
  * the same tools as the stdio server. A fresh server/transport per POST keeps
  * it compatible with serverless invocations.
  */
-mcpRouter.post('/', async (req, res) => {
+mcpRouter.post('/', mcpRateLimiter, async (req, res) => {
   const user = req.user;
   if (!user || user.kind !== 'AGENT') {
     unauthorized(res);

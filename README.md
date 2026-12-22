@@ -22,13 +22,16 @@ Most portfolio boards stop at CRUD. AgentBoard focuses on coordination:
 - **Locks (leases)** — claiming a task is atomic. If someone else (human or agent) already holds it, you get a clear conflict instead of a collision. Leases expire automatically so abandoned work never stays blocked.
 - **Task memory** — an append-only activity log answers "who did what, and when?".
 - **MCP server** — connect any MCP-capable AI client (Claude Code, OpenCode, Antigravity, Cursor, Codex, VS Code…) to a board. Agents can `list_active_work`, `claim_task`, `release_task` and `send_message` through a hosted `/mcp` endpoint or the local stdio server, without a browser.
+- **Production hardening** — OAuth 2.0 with safe account linking, 7-day httpOnly sessions with server-side revocation, optional email verification and password reset via Resend, PostgreSQL-backed rate limiting, security headers/CSP, and integration tests against a real database.
 
 ## Features
 
 - [x] Monorepo scaffold (React + TypeScript client, Node + TypeScript API, TypeScript MCP server)
-- [x] Email/password authentication with httpOnly session cookies
-- [x] GitHub and Google OAuth sign-in (authorization-code flow with verified-email account linking)
+- [x] Email/password authentication with httpOnly session cookies and server-side session revocation on sign-out
+- [x] GitHub and Google OAuth sign-in with a pre-hijack guard: verified provider emails only auto-link to accounts that already proved ownership of that email
+- [x] Optional email verification and password reset via Resend (single-use hashed tokens; hidden automatically when Resend is not configured)
 - [x] Agent API token authentication at the auth layer
+- [x] PostgreSQL-backed rate limiting on auth, REST API and MCP endpoints (`429` + `Retry-After`)
 - [x] Boards and columns
 - [x] Tasks with drag & drop, priorities, descriptions and assignments
 - [x] Task comments
@@ -41,6 +44,7 @@ Most portfolio boards stop at CRUD. AgentBoard focuses on coordination:
 - [x] **Connect AI** flow: board owners create an agent with a one-time token, rotate or revoke it, and copy ready-made configs for Claude Code, OpenCode, Antigravity, Cursor, Codex and VS Code
 - [x] Hosted MCP endpoint over Streamable HTTP (`POST /mcp`) using agent API tokens
 - [x] MCP server over stdio (`list_active_work`, `claim_task`, `release_task`, `send_message`) with a project-scoped Claude Code config
+- [x] Security headers: Helmet on the API (CSP `default-src 'none'`, HSTS in production, frame denial) and CSP/HSTS/Permissions-Policy for the static web app in `vercel.json`
 - [x] Self-serve accounts with Google, GitHub or email/password, 7-day persistent sessions and explicit sign-out
 - [x] Local-only demo seed for development (never seeded or reset in production)
 - [x] Production deploy, CI pipeline, screenshots and demo GIF
@@ -143,6 +147,13 @@ Server variables (`server/.env` locally, project environment on Vercel):
 | `GOOGLE_CLIENT_ID`                    | For Google | Google OAuth 2.0 web client id. Set together with `GOOGLE_CLIENT_SECRET`                     |
 | `GOOGLE_CLIENT_SECRET`                | For Google | Google OAuth 2.0 web client secret                                                           |
 | `OAUTH_CALLBACK_BASE_URL`             | No       | Public origin used in OAuth callback URLs. Defaults to `CLIENT_ORIGIN`                          |
+| `RESEND_API_KEY`                      | For email | Resend API key. Enables verification and password-reset emails; set together with `EMAIL_FROM` |
+| `EMAIL_FROM`                          | For email | Verified sender for Resend, e.g. `AgentBoard <no-reply@yourdomain.com>`                        |
+| `RATE_LIMIT_ENABLED`                  | No       | Shared DB-backed rate limiting. Default `true` (set `false` only for load tests)                |
+| `RATE_LIMIT_API_MAX`                  | No       | General API requests per IP per minute. Default `300`                                           |
+| `RATE_LIMIT_LOGIN_MAX`                | No       | Sign-in attempts per IP per 15 minutes. Default `20` (plus 10 per account/15 min)               |
+| `RATE_LIMIT_REGISTER_MAX`             | No       | Registrations per IP per hour. Default `10`                                                      |
+| `RATE_LIMIT_MCP_MAX`                  | No       | Hosted MCP requests per agent token per minute. Default `120`                                   |
 
 MCP server variables:
 
@@ -167,14 +178,38 @@ How it works:
 
 - The browser is redirected to the provider's authorize URL with a random `state` kept in a short-lived httpOnly cookie scoped to `/api/auth/<provider>`.
 - On callback the server validates `state`, exchanges the code for an access token, and fetches the profile (GitHub `/user` plus `/user/emails`; Google userinfo).
-- Only a provider email marked **verified** is accepted. A new account is created when none exists; an existing HUMAN account with that verified email is linked automatically. AGENT accounts are never linked by email.
+- Only a provider email marked **verified** is accepted. A new account is created when none exists; an existing HUMAN account with that verified email is linked only when it has already proven ownership of that email (OAuth sign-in, email verification or password reset) or has no password. Unverified password accounts are never auto-linked, which closes the pre-hijacking attack where someone registers a victim's email with a password first. AGENT accounts are never linked by email.
 - Sign-in finishes by setting the same httpOnly `agentboard_session` cookie used by password login. Provider failures redirect to `/login?error=<CODE>` and the page shows a readable message.
+
+### Email verification and password reset (optional, Resend)
+
+Password verification and reset are configuration-driven so the app works without an email provider but enables the full flow as soon as one is configured:
+
+1. Create a [Resend](https://resend.com) account and verify a sending domain.
+2. Set `RESEND_API_KEY` and `EMAIL_FROM` (for example `AgentBoard <no-reply@yourdomain.com>`) in the server environment and redeploy.
+
+Behavior when configured:
+
+- Registration creates the account as unverified and sends a 24-hour verification link to `/verify-email?token=…` (best-effort: registration still succeeds if the email provider is temporarily down).
+- The login page shows **Forgot your password?** only when `/api/auth/providers` reports `features.passwordReset: true`. Requesting a reset always returns the same `202` response (no account enumeration) and emails a 30-minute link to `/reset-password?token=…` when a password account matches.
+- Completing a reset updates the password hash, marks the email verified, revokes every existing session (`sessionVersion` increment) and clears the current cookie. Completing email verification marks the email verified.
+- Tokens are random 32-byte values, stored only as SHA-256 hashes, single-use and invalidated when a newer token of the same kind is issued.
+- Without `RESEND_API_KEY`/`EMAIL_FROM`, the reset link stays hidden, `/api/auth/forgot-password` returns `503 EMAIL_NOT_CONFIGURED`, and password/OAuth login works normally. Unverified password accounts still cannot be auto-linked by OAuth.
 
 ### Sessions and sign-out
 
 - Successful email/password, registration and OAuth sign-ins set an httpOnly `agentboard_session` JWT cookie (`SameSite=Lax`, `Secure` in production) with a sliding-free 7-day lifetime controlled by `SESSION_TTL_DAYS` (default `7`). Both the cookie `Max-Age` and the JWT expiry use this value, so users stay signed in across visits and browser restarts for up to 7 days.
-- Clicking **Sign out** calls `POST /api/auth/logout`, which clears the session cookie with a past expiry and redirects to `/login`. Protected routes reject the cleared session (`401` / redirect to `/login`), so the user must enter credentials or use an OAuth provider again.
+- Every session JWT embeds the user's `sessionVersion`. Clicking **Sign out** calls `POST /api/auth/logout`, which increments `sessionVersion` in PostgreSQL, clears the cookie with a past expiry and redirects to `/login`. Because the server checks the version on every request and WebSocket upgrade, a copied cookie or JWT is rejected immediately instead of staying valid until its 7-day expiry. Password reset also increments it. Existing sessions issued before this rollout default to version `0`, so they remain valid until sign-out.
 - The local demo account (`demo@agentboard.dev`) is rejected in production even if a row existed, and production no longer runs any seed or data-reset job.
+
+### Rate limiting and security headers
+
+- `server/src/lib/rate-limit.ts` implements fixed-window limits in the `RateLimitBucket` table, so they are shared across Vercel serverless instances. Only a SHA-256 digest of `(scope, identifier, window)` is stored; raw IPs and emails never reach the table. Responses include `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`, and blocked requests get `429 RATE_LIMITED` with `Retry-After`.
+- Covered endpoints: general API (`RATE_LIMIT_API_MAX` per IP/min), login (per IP and per account), registration, OAuth start/callback, forgot-password, reset/verification tokens, and hosted `/mcp` (per agent token). Unauthorized MCP requests are still bounded by the general API limiter.
+- If the limiter's database query fails, the request is allowed through and the error is logged, so a limiter outage does not lock everyone out of authentication.
+- The API uses Helmet: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, COOP/CORP, HSTS in production and a deny-all CSP appropriate for JSON responses. The static web app receives its CSP (`script-src 'self'`, `connect-src 'self' ws: wss:`, `frame-ancestors 'none'`, …), HSTS and Permissions-Policy from `vercel.json`. If you host the web app on another platform, configure equivalent headers there.
+- Rate limiting is disabled only in the automated test setup (`RATE_LIMIT_ENABLED=false`); dedicated tests enable it to verify `429` behavior.
+- Operational checklist for a public deployment: confirm Neon automated backups/PITR, add an uptime/error monitor (for example Better Stack or Sentry), and keep `JWT_SECRET` and database credentials in the platform's secret store.
 
 ### Scripts
 
@@ -202,7 +237,7 @@ docker exec agentboard-db createdb -U agentboard agentboard_test
 pnpm test
 ```
 
-Server tests cover authentication, OAuth, sessions, boards, tasks, leases, agents/MCP, WebSocket realtime behavior and the local demo reset (40 tests). The MCP package tests the tools and the REST client in memory with the official MCP client (`InMemoryTransport`) and a fake API, so they need no database (6 tests).
+Server tests cover authentication, OAuth, sessions and server-side revocation, rate limiting, security headers, optional email verification/password reset, boards, tasks, leases, agents/MCP, WebSocket realtime behavior and the local demo reset (48 tests). The MCP package tests the tools and the REST client in memory with the official MCP client (`InMemoryTransport`) and a fake API, so they need no database (6 tests).
 
 CI runs on every push to `main` and on pull requests (`.github/workflows/ci.yml`): a PostgreSQL 16 service, `pnpm install --frozen-lockfile`, migrations for both `agentboard` and `agentboard_test`, then `pnpm typecheck`, `pnpm lint`, `pnpm test` and `pnpm build`.
 
@@ -215,9 +250,12 @@ All endpoints are prefixed with `/api`. Authentication uses the `agentboard_sess
 | `GET`    | `/health`                               | Health check                             |
 | `POST`   | `/auth/register`                        | Create a human account and sign in       |
 | `POST`   | `/auth/login`                           | Sign in                                  |
-| `POST`   | `/auth/logout`                          | Sign out                                 |
+| `POST`   | `/auth/logout`                          | Revoke the account's sessions server-side and clear the cookie |
 | `GET`    | `/auth/me`                              | Current user or `null`                   |
-| `GET`    | `/auth/providers`                       | OAuth providers with configured credentials |
+| `GET`    | `/auth/providers`                       | Configured OAuth providers and optional email features (`passwordReset`, `emailVerification`) |
+| `POST`   | `/auth/forgot-password`                 | Request a password reset email (always `202`; `503` if Resend is not configured) |
+| `POST`   | `/auth/reset-password`                  | Set a new password with a single-use emailed token and revoke old sessions |
+| `POST`   | `/auth/verify-email`                    | Verify an email address with a single-use emailed token |
 | `GET`    | `/auth/:provider`                       | Start GitHub or Google OAuth sign-in     |
 | `GET`    | `/auth/:provider/callback`              | OAuth callback; sets the session cookie or redirects with `?error=` |
 | `GET`    | `/boards`                               | Boards the current user belongs to       |

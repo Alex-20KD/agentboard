@@ -68,6 +68,43 @@ describe('auth', () => {
     expect(me.body.user.email).toBe('bob@example.com');
   });
 
+  it('revokes copied session tokens on sign-out', async () => {
+    const agent = newAgent();
+    const { payload } = await registerUser(agent, {
+      email: 'revoke@example.com',
+      password: 'password123',
+    });
+
+    const secondBrowser = newAgent();
+    const login = await secondBrowser
+      .post('/api/auth/login')
+      .send({ email: payload.email, password: payload.password })
+      .expect(200);
+    const rawCookie = login.headers['set-cookie']?.[0] ?? '';
+    const cookiePair = rawCookie.split(';')[0] ?? '';
+    expect(cookiePair).toMatch(/^agentboard_session=/);
+
+    // The copied JWT works before sign-out.
+    await secondBrowser.get('/api/boards').set('Cookie', cookiePair).expect(200);
+
+    // Signing out from the first browser bumps sessionVersion on the server,
+    // so the copied cookie is rejected even though its JWT has not expired.
+    await agent.post('/api/auth/logout').expect(204);
+
+    const copied = newAgent();
+    await copied.get('/api/boards').set('Cookie', cookiePair).expect(401);
+    const me = await copied.get('/api/auth/me').set('Cookie', cookiePair).expect(200);
+    expect(me.body.user).toBeNull();
+
+    // A fresh login gets a token with the new session version and works.
+    const relogin = await newAgent()
+      .post('/api/auth/login')
+      .send({ email: payload.email, password: payload.password })
+      .expect(200);
+    const freshCookie = (relogin.headers['set-cookie']?.[0] ?? '').split(';')[0] ?? '';
+    await newAgent().get('/api/boards').set('Cookie', freshCookie).expect(200);
+  });
+
   it('authenticates agents with an API token', async () => {
     const token = 'agent-token-1234567890';
     await prisma.user.create({

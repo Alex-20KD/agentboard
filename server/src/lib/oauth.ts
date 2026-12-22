@@ -262,19 +262,48 @@ type SessionUser = {
   name: string;
   kind: 'HUMAN' | 'AGENT';
   createdAt: Date;
+  emailVerified: boolean;
+  sessionVersion: number;
 };
 
+const oauthUserSelect = {
+  ...publicUserSelect,
+  emailVerified: true,
+  sessionVersion: true,
+} as const;
+
+type OAuthUserRecord = SessionUser & { passwordHash?: string | null };
+
+function stripPasswordHash(user: OAuthUserRecord): SessionUser {
+  const { passwordHash: _passwordHash, ...rest } = user;
+  return rest;
+}
+
+function accountLinkRequiredError(): AppError {
+  return new AppError(
+    409,
+    'OAUTH_ACCOUNT_LINK_REQUIRED',
+    'An account with this email already exists. Sign in with your email and password instead.',
+  );
+}
+
 /**
- * Finds or creates the local account for a verified OAuth identity. Existing
- * password accounts are linked by verified email; agent accounts are rejected
- * because agents own API tokens, not interactive logins.
+ * Finds or creates the local account for a verified OAuth identity.
+ *
+ * Security: a verified provider email is only auto-linked to an existing human
+ * account when that account has already proven ownership of the email (via
+ * OAuth, email verification or password reset) or has no password at all.
+ * Auto-linking into an unverified password account would let someone register
+ * a victim's email with a password first and keep access after the victim uses
+ * "Continue with Google/GitHub" (pre-hijacking). Agent accounts are never
+ * linked because they own API tokens, not interactive logins.
  */
 export async function resolveOAuthUser(profile: OAuthProfile): Promise<SessionUser> {
   const providerField = profile.provider === 'github' ? 'githubId' : 'googleId';
 
   const linked = await prisma.user.findFirst({
     where: { [providerField]: profile.providerId },
-    select: publicUserSelect,
+    select: oauthUserSelect,
   });
   if (linked) return linked;
 
@@ -285,7 +314,7 @@ export async function resolveOAuthUser(profile: OAuthProfile): Promise<SessionUs
   try {
     const existing = await prisma.user.findUnique({
       where: { email: profile.email },
-      select: { id: true, kind: true, name: true },
+      select: { ...oauthUserSelect, passwordHash: true },
     });
 
     if (existing) {
@@ -297,13 +326,18 @@ export async function resolveOAuthUser(profile: OAuthProfile): Promise<SessionUs
         );
       }
 
+      if (!existing.emailVerified && existing.passwordHash) {
+        throw accountLinkRequiredError();
+      }
+
       return await prisma.user.update({
         where: { id: existing.id },
         data: {
           [providerField]: profile.providerId,
+          emailVerified: true,
           name: existing.name.trim() ? existing.name : profile.name,
         },
-        select: publicUserSelect,
+        select: oauthUserSelect,
       });
     }
 
@@ -312,21 +346,41 @@ export async function resolveOAuthUser(profile: OAuthProfile): Promise<SessionUs
         email: profile.email,
         name: profile.name,
         kind: 'HUMAN',
+        emailVerified: true,
         [providerField]: profile.providerId,
       },
-      select: publicUserSelect,
+      select: oauthUserSelect,
     });
   } catch (err) {
     // A concurrent request may have linked the same identity or created the
-    // same email between our lookup and write. Resolve to the winner.
+    // same email between our lookup and write. Resolve to the winner, applying
+    // the same safe-linking rule.
     if ((err as { code?: string }).code === 'P2002') {
       const winner = await prisma.user.findFirst({
         where: {
           OR: [{ [providerField]: profile.providerId }, { email: profile.email }],
         },
-        select: publicUserSelect,
+        select: { ...oauthUserSelect, passwordHash: true, githubId: true, googleId: true },
       });
-      if (winner) return winner;
+      if (winner) {
+        if (winner[providerField] === profile.providerId) return stripPasswordHash(winner);
+        if (winner.kind === 'AGENT') {
+          throw new AppError(
+            409,
+            'OAUTH_EMAIL_CONFLICT',
+            'That email belongs to an agent account. Use a different email or sign in with your password.',
+          );
+        }
+        if (!winner.emailVerified && winner.passwordHash) {
+          throw accountLinkRequiredError();
+        }
+        const updated = await prisma.user.update({
+          where: { id: winner.id },
+          data: { [providerField]: profile.providerId, emailVerified: true },
+          select: oauthUserSelect,
+        });
+        return updated;
+      }
     }
     throw err;
   }
@@ -366,7 +420,7 @@ export async function completeOAuthSignIn(
     const accessToken = await exchangeCode(config, code);
     const profile = await fetchProfile(config, accessToken);
     const user = await resolveOAuthUser(profile);
-    const token = await createSessionToken(user.id);
+    const token = await createSessionToken(user.id, user.sessionVersion);
     res.cookie(SESSION_COOKIE, token, sessionCookieOptions());
     redirectToApp(res, '/');
   } catch (err) {

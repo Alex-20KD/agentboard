@@ -42,8 +42,13 @@ export function hashApiToken(token: string): string {
   return createHash('sha256').update(token).digest('hex');
 }
 
-export async function createSessionToken(userId: string): Promise<string> {
-  return new SignJWT({})
+export interface SessionTokenPayload {
+  userId: string;
+  sessionVersion: number;
+}
+
+export async function createSessionToken(userId: string, sessionVersion = 0): Promise<string> {
+  return new SignJWT({ sv: sessionVersion })
     .setProtectedHeader({ alg: 'HS256' })
     .setSubject(userId)
     .setIssuedAt()
@@ -51,10 +56,18 @@ export async function createSessionToken(userId: string): Promise<string> {
     .sign(secret);
 }
 
-export async function readSessionToken(token: string): Promise<string | null> {
+export async function readSessionToken(token: string): Promise<SessionTokenPayload | null> {
   try {
     const { payload } = await jwtVerify(token, secret, { algorithms: ['HS256'] });
-    return typeof payload.sub === 'string' ? payload.sub : null;
+    if (typeof payload.sub !== 'string') return null;
+
+    // Tokens issued before sessionVersion existed default to version 0, so
+    // existing 7-day sessions survive the rollout.
+    const sessionVersion =
+      typeof payload.sv === 'number' && Number.isInteger(payload.sv) && payload.sv >= 0
+        ? payload.sv
+        : 0;
+    return { userId: payload.sub, sessionVersion };
   } catch {
     return null;
   }
@@ -74,12 +87,21 @@ export async function resolveUserFromToken(
   token: string,
   allowApiToken: boolean,
 ): Promise<AuthUser | null> {
-  const userId = await readSessionToken(token);
-  if (userId) {
-    return prisma.user.findUnique({
-      where: { id: userId },
-      select: { id: true, email: true, name: true, kind: true },
+  const session = await readSessionToken(token);
+  if (session) {
+    const user = await prisma.user.findUnique({
+      where: { id: session.userId },
+      select: { id: true, email: true, name: true, kind: true, sessionVersion: true },
     });
+    if (!user) return null;
+
+    // A session JWT is only valid while its embedded version matches the
+    // database. Sign-out and password reset increment sessionVersion, which
+    // revokes copied cookies/tokens immediately.
+    if (user.kind !== 'HUMAN' || user.sessionVersion !== session.sessionVersion) {
+      return null;
+    }
+    return { id: user.id, email: user.email, name: user.name, kind: user.kind };
   }
 
   if (!allowApiToken) return null;
@@ -88,6 +110,13 @@ export async function resolveUserFromToken(
   return prisma.user.findUnique({
     where: { apiTokenHash: hashApiToken(token) },
     select: { id: true, email: true, name: true, kind: true },
+  });
+}
+
+export async function revokeUserSessions(userId: string): Promise<void> {
+  await prisma.user.update({
+    where: { id: userId },
+    data: { sessionVersion: { increment: 1 } },
   });
 }
 

@@ -190,9 +190,14 @@ describe('oauth', () => {
 
     const stored = await prisma.user.findUniqueOrThrow({
       where: { email: 'octo@example.com' },
-      select: { githubId: true, googleId: true, passwordHash: true },
+      select: { githubId: true, googleId: true, passwordHash: true, emailVerified: true },
     });
-    expect(stored).toEqual({ githubId: String(GITHUB_USER.id), googleId: null, passwordHash: null });
+    expect(stored).toEqual({
+      githubId: String(GITHUB_USER.id),
+      googleId: null,
+      passwordHash: null,
+      emailVerified: true,
+    });
 
     // A second sign-in reuses the linked account instead of creating a duplicate.
     const again = await beginOAuth(agent, 'github');
@@ -200,7 +205,7 @@ describe('oauth', () => {
     expect(await prisma.user.count()).toBe(1);
   });
 
-  it('links GitHub to an existing password account with the same verified email', async () => {
+  it('does not auto-link GitHub into an unverified password account (pre-hijack guard)', async () => {
     const agent = newAgent();
     const register = await agent
       .post('/api/auth/register')
@@ -210,21 +215,64 @@ describe('oauth', () => {
     vi.stubGlobal('fetch', mockGitHubFetch());
 
     const { state } = await beginOAuth(agent, 'github');
-    await authorize(agent, 'github', state);
+    const res = await authorize(agent, 'github', state);
+
+    expect(res.headers.location).toBe(
+      'http://localhost:5173/login?error=OAUTH_ACCOUNT_LINK_REQUIRED',
+    );
+    expect(res.headers['set-cookie']?.join(';') ?? '').not.toContain('agentboard_session=');
 
     const users = await prisma.user.findMany({
-      select: { id: true, name: true, githubId: true },
+      select: { id: true, name: true, githubId: true, emailVerified: true },
     });
-    expect(users).toHaveLength(1);
-    expect(users[0]).toMatchObject({ id: register.body.user.id, name: 'Existing Human' });
-    expect(users[0].githubId).toBe(String(GITHUB_USER.id));
+    expect(users).toEqual([
+      { id: register.body.user.id, name: 'Existing Human', githubId: null, emailVerified: false },
+    ]);
 
-    // The same account can still sign in with its password.
+    // The legitimate password owner can still sign in with their password.
     await agent.post('/api/auth/logout').expect(204);
     await agent
       .post('/api/auth/login')
       .send({ email: 'octo@example.com', password: 'password123' })
       .expect(200);
+  });
+
+  it('links GitHub once the password account has verified ownership of the email', async () => {
+    const agent = newAgent();
+    const register = await agent
+      .post('/api/auth/register')
+      .send({ email: 'octo@example.com', name: 'Existing Human', password: 'password123' })
+      .expect(201);
+
+    await prisma.user.update({
+      where: { id: register.body.user.id },
+      data: { emailVerified: true },
+    });
+
+    vi.stubGlobal('fetch', mockGitHubFetch());
+
+    // The existing session stays valid during OAuth linking, which is fine;
+    // sign in from a fresh browser to verify the result of the callback.
+    const fresh = newAgent();
+    const { state } = await beginOAuth(fresh, 'github');
+    const res = await authorize(fresh, 'github', state);
+    expect(res.headers.location).toBe('http://localhost:5173/');
+
+    const users = await prisma.user.findMany({
+      select: { id: true, name: true, githubId: true, emailVerified: true },
+    });
+    expect(users).toEqual([
+      {
+        id: register.body.user.id,
+        name: 'Existing Human',
+        githubId: String(GITHUB_USER.id),
+        emailVerified: true,
+      },
+    ]);
+
+    // The same account can still sign in with its password.
+    const me = await fresh.get('/api/auth/me').expect(200);
+    expect(me.body.user.id).toBe(register.body.user.id);
   });
 
   it('rejects GitHub accounts without a verified email', async () => {

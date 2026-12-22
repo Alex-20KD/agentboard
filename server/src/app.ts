@@ -1,10 +1,12 @@
 import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import express from 'express';
+import helmet from 'helmet';
 
 import { authenticate } from './lib/auth.js';
 import { env } from './lib/env.js';
 import { errorHandler, notFoundHandler } from './lib/errors.js';
+import { rateLimit } from './lib/rate-limit.js';
 import { adminRouter } from './routes/admin.js';
 import { agentsRouter } from './routes/agents.js';
 import { authRouter } from './routes/auth.js';
@@ -19,6 +21,26 @@ export function createApp() {
     app.set('trust proxy', 1);
   }
 
+  // API responses never render HTML, so lock them down with a deny-all CSP.
+  // The static web app gets its own CSP and security headers from vercel.json.
+  app.use(
+    helmet({
+      contentSecurityPolicy: {
+        directives: {
+          defaultSrc: ["'none'"],
+          frameAncestors: ["'none'"],
+          baseUri: ["'none'"],
+          formAction: ["'none'"],
+        },
+      },
+      crossOriginResourcePolicy: { policy: 'cross-origin' },
+      frameguard: { action: 'deny' },
+      hsts:
+        env.NODE_ENV === 'production'
+          ? { maxAge: 15552000, includeSubDomains: true }
+          : false,
+    }),
+  );
   app.use(
     cors({
       origin: env.CLIENT_ORIGIN,
@@ -27,6 +49,14 @@ export function createApp() {
   );
   app.use(express.json());
   app.use(cookieParser());
+  app.use(
+    rateLimit({
+      scope: 'api',
+      windowMs: 60_000,
+      max: () => env.RATE_LIMIT_API_MAX,
+      message: 'Too many requests. Please slow down and try again shortly.',
+    }),
+  );
   app.use(authenticate);
 
   app.get('/api/health', (_req, res) => {

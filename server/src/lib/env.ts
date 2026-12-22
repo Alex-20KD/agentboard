@@ -21,6 +21,21 @@ const envSchema = z.object({
   // Public origin that serves `/api/auth/<provider>/callback`. Defaults to
   // CLIENT_ORIGIN because production serves the API and web app together.
   OAUTH_CALLBACK_BASE_URL: z.string().url().optional(),
+  // Transactional email (Resend) for email verification and password reset.
+  // When unset, those emails are not sent and the self-service reset UI stays
+  // hidden; OAuth sign-in and password login still work normally.
+  RESEND_API_KEY: z.string().min(1).optional(),
+  EMAIL_FROM: z.string().min(3).optional(),
+  // Shared, Postgres-backed rate limiting. Set RATE_LIMIT_ENABLED=false only
+  // for local load tests or the automated test suite.
+  RATE_LIMIT_ENABLED: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((value) => value === 'true'),
+  RATE_LIMIT_API_MAX: z.coerce.number().int().positive().default(300),
+  RATE_LIMIT_LOGIN_MAX: z.coerce.number().int().positive().default(20),
+  RATE_LIMIT_REGISTER_MAX: z.coerce.number().int().positive().default(10),
+  RATE_LIMIT_MCP_MAX: z.coerce.number().int().positive().default(120),
 });
 
 const parsed = envSchema.superRefine((value, ctx) => {
@@ -37,6 +52,14 @@ const parsed = envSchema.superRefine((value, ctx) => {
         message: `${provider}_CLIENT_ID and ${provider}_CLIENT_SECRET must be set together`,
       });
     }
+  }
+
+  if (Boolean(value.RESEND_API_KEY) !== Boolean(value.EMAIL_FROM)) {
+    ctx.addIssue({
+      code: 'custom',
+      path: [value.RESEND_API_KEY ? 'EMAIL_FROM' : 'RESEND_API_KEY'],
+      message: 'RESEND_API_KEY and EMAIL_FROM must be set together',
+    });
   }
 }).safeParse(process.env);
 
