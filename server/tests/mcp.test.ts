@@ -161,4 +161,143 @@ describe('hosted MCP endpoint', () => {
       await client.close();
     }
   });
+
+  it('lets an agent track cards through To do, In progress and Done with track_task', async () => {
+    const port = await startServer();
+    const ownerAgent = newAgent();
+    await registerUser(ownerAgent, { name: 'Owner' });
+    const board = await createBoard(ownerAgent, 'Project Board');
+    await createBoard(ownerAgent, 'Private Board');
+
+    const toDoColumn = board.columns.find((column) => column.name === 'To do')!;
+    const inProgressColumn = board.columns.find((column) => column.name === 'In progress')!;
+    const doneColumn = board.columns.find((column) => column.name === 'Done')!;
+
+    const created = await ownerAgent
+      .post(`/api/boards/${board.id}/agents`)
+      .send({ name: 'Tracking Agent' })
+      .expect(201);
+    const token = created.body.token as string;
+    const agentId = created.body.agent.id as string;
+
+    const transport = new StreamableHTTPClientTransport(
+      new URL(`http://127.0.0.1:${port}/mcp`),
+      { requestInit: { headers: { Authorization: `Bearer ${token}` } } },
+    );
+    const client = new Client({ name: 'agentboard-test', version: '0.0.1' });
+    await client.connect(transport);
+
+    try {
+      const { tools } = await client.listTools();
+      expect(tools.map((tool) => tool.name)).toEqual(
+        expect.arrayContaining(['list_boards', 'track_task']),
+      );
+
+      const boardsText = textOf(await client.callTool({ name: 'list_boards', arguments: {} }));
+      expect(boardsText).toContain('"Project Board"');
+      expect(boardsText).toContain('To do (0), In progress (0), Done (0)');
+      // Boards where the agent is not a member stay hidden.
+      expect(boardsText).not.toContain('Private Board');
+
+      // One call creates the card in To do on the only accessible board.
+      const createdCard = await client.callTool({
+        name: 'track_task',
+        arguments: {
+          title: 'Ship card automation',
+          description: 'MCP creates and moves cards',
+          priority: 'HIGH',
+        },
+      });
+      expect(createdCard.isError).not.toBe(true);
+      const createdText = textOf(createdCard);
+      expect(createdText).toContain(
+        'Created "Ship card automation" in "Project Board" / "To do" (priority HIGH).',
+      );
+      const taskId = /taskId: ([0-9a-f-]+)/.exec(createdText)?.[1] ?? '';
+      expect(taskId).toBeTruthy();
+
+      const stored = await prisma.task.findUniqueOrThrow({ where: { id: taskId } });
+      expect(stored).toMatchObject({
+        boardId: board.id,
+        columnId: toDoColumn.id,
+        title: 'Ship card automation',
+        description: 'MCP creates and moves cards',
+        priority: 'HIGH',
+        createdById: agentId,
+      });
+
+      // Move to In progress by taskId.
+      const started = await client.callTool({
+        name: 'track_task',
+        arguments: { taskId, column: 'In progress' },
+      });
+      expect(started.isError).not.toBe(true);
+      expect(textOf(started)).toContain(
+        'Moved "Ship card automation" from "To do" to "In progress"',
+      );
+      expect(
+        (await prisma.task.findUniqueOrThrow({ where: { id: taskId } })).columnId,
+      ).toBe(inProgressColumn.id);
+
+      // Find by title, move to Done and comment in a single call.
+      const done = await client.callTool({
+        name: 'track_task',
+        arguments: {
+          title: 'Ship card automation',
+          column: 'Done',
+          message: 'Deployed and verified.',
+        },
+      });
+      expect(done.isError).not.toBe(true);
+      expect(textOf(done)).toContain('Comment posted.');
+      expect((await prisma.task.findUniqueOrThrow({ where: { id: taskId } })).columnId).toBe(
+        doneColumn.id,
+      );
+      const comments = await prisma.comment.findMany({ where: { taskId } });
+      expect(comments).toHaveLength(1);
+      expect(comments[0]).toMatchObject({ authorId: agentId, body: 'Deployed and verified.' });
+
+      // Idempotent by title: repeating it creates no duplicate card.
+      const repeat = await client.callTool({
+        name: 'track_task',
+        arguments: { title: 'Ship card automation', column: 'Done' },
+      });
+      expect(repeat.isError).not.toBe(true);
+      expect(textOf(repeat)).toContain('already in "Done"');
+      expect(await prisma.task.count({ where: { boardId: board.id } })).toBe(1);
+
+      // Activity trail matches the REST path.
+      const activity = await prisma.activityLog.findMany({
+        where: { boardId: board.id },
+        orderBy: { createdAt: 'asc' },
+      });
+      expect(activity.map((entry) => entry.action)).toEqual(
+        expect.arrayContaining(['task.created', 'task.moved', 'comment.created']),
+      );
+      expect(activity.filter((entry) => entry.action === 'task.moved')).toHaveLength(2);
+
+      // A lease held by a human rejects the move through MCP.
+      const lockedRes = await ownerAgent
+        .post(`/api/boards/${board.id}/tasks`)
+        .send({ columnId: toDoColumn.id, title: 'Human task' })
+        .expect(201);
+      await ownerAgent.post(`/api/tasks/${lockedRes.body.task.id}/claim`).expect(200);
+      const locked = await client.callTool({
+        name: 'track_task',
+        arguments: { title: 'Human task', column: 'Done' },
+      });
+      expect(locked.isError).toBe(true);
+      expect(textOf(locked)).toContain('TASK_LOCKED');
+
+      // A board the agent is not a member of is rejected.
+      const forbidden = await client.callTool({
+        name: 'track_task',
+        arguments: { board: 'Private Board', title: 'Nope' },
+      });
+      expect(forbidden.isError).toBe(true);
+      expect(textOf(forbidden)).toContain('Board "Private Board" was not found');
+    } finally {
+      await client.close();
+    }
+  });
 });

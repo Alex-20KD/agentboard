@@ -7,6 +7,7 @@ import { AppError } from '../lib/errors.js';
 import { actorSelect, boardDetailInclude } from '../lib/includes.js';
 import { prisma } from '../lib/prisma.js';
 import { publishToBoard } from '../lib/realtime.js';
+import { createTaskForUser } from '../lib/task-actions.js';
 import {
   createBoardSchema,
   createColumnSchema,
@@ -229,67 +230,8 @@ boardsRouter.delete('/:boardId/columns/:columnId', async (req, res) => {
 
 boardsRouter.post('/:boardId/tasks', async (req, res) => {
   const boardId = uuidSchema.parse(req.params.boardId);
-  const userId = req.user!.id;
-  await requireBoardAccess(boardId, userId);
-
   const data = createTaskSchema.parse(req.body);
-
-  const column = await prisma.column.findFirst({
-    where: { id: data.columnId, boardId },
-    select: { id: true, name: true },
-  });
-  if (!column) {
-    throw new AppError(400, 'INVALID_COLUMN', 'Column does not belong to this board');
-  }
-
-  if (data.assigneeId) {
-    const member = await prisma.boardMember.findUnique({
-      where: { boardId_userId: { boardId, userId: data.assigneeId } },
-      select: { userId: true },
-    });
-    if (!member) {
-      throw new AppError(400, 'INVALID_ASSIGNEE', 'Assignee must be a member of the board');
-    }
-  }
-
-  const task = await prisma.$transaction(async (tx) => {
-    const last = await tx.task.findFirst({
-      where: { columnId: column.id },
-      orderBy: { position: 'desc' },
-      select: { position: true },
-    });
-
-    const created = await tx.task.create({
-      data: {
-        boardId,
-        columnId: column.id,
-        title: data.title,
-        description: data.description ?? null,
-        priority: data.priority ?? 'MEDIUM',
-        assigneeId: data.assigneeId ?? null,
-        createdById: userId,
-        position: (last?.position ?? 0) + 1000,
-      },
-      include: {
-        assignee: { select: actorSelect },
-        createdBy: { select: actorSelect },
-        lockedBy: { select: actorSelect },
-        _count: { select: { comments: true } },
-      },
-    });
-
-    await logActivity(tx, {
-      boardId,
-      taskId: created.id,
-      actorId: userId,
-      action: 'task.created',
-      metadata: { title: created.title, column: column.name },
-    });
-
-    return created;
-  });
-
-  publishToBoard(boardId, { type: 'task.created', boardId, task });
+  const task = await createTaskForUser(boardId, req.user!.id, data);
   res.status(201).json({ task });
 });
 

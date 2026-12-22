@@ -21,7 +21,7 @@ Most portfolio boards stop at CRUD. AgentBoard focuses on coordination:
 - **Presence** — who is online and which task they are looking at, over WebSockets.
 - **Locks (leases)** — claiming a task is atomic. If someone else (human or agent) already holds it, you get a clear conflict instead of a collision. Leases expire automatically so abandoned work never stays blocked.
 - **Task memory** — an append-only activity log answers "who did what, and when?".
-- **MCP server** — connect any MCP-capable AI client (Claude Code, OpenCode, Antigravity, Cursor, Codex, VS Code…) to a board. Agents can `list_active_work`, `claim_task`, `release_task` and `send_message` through a hosted `/mcp` endpoint or the local stdio server, without a browser.
+- **MCP server** — connect any MCP-capable AI client (Claude Code, OpenCode, Antigravity, Cursor, Codex, VS Code…) to a board. Agents can create and move cards (`list_boards`, `track_task`), list work (`list_active_work`), claim/release leases (`claim_task`, `release_task`) and comment (`send_message`) through a hosted `/mcp` endpoint or the local stdio server, without a browser.
 - **Production hardening** — OAuth 2.0 with safe account linking, 7-day httpOnly sessions with server-side revocation, optional email verification and password reset via Resend, PostgreSQL-backed rate limiting, security headers/CSP, and integration tests against a real database.
 
 ## Features
@@ -43,7 +43,8 @@ Most portfolio boards stop at CRUD. AgentBoard focuses on coordination:
 - [x] Per-task messaging: comments are delivered live to everyone with the task open
 - [x] **Connect AI** flow: board owners create an agent with a one-time token, rotate or revoke it, and copy ready-made configs for Claude Code, OpenCode, Antigravity, Cursor, Codex and VS Code
 - [x] Hosted MCP endpoint over Streamable HTTP (`POST /mcp`) using agent API tokens
-- [x] MCP server over stdio (`list_active_work`, `claim_task`, `release_task`, `send_message`) with a project-scoped Claude Code config
+- [x] MCP server over stdio (`list_boards`, `list_active_work`, `track_task`, `claim_task`, `release_task`, `send_message`) with a project-scoped Claude Code config
+- [x] Automatic card tracking: `track_task` creates/moves cards by board and column name (To do → In progress → Done) with realtime updates, plus an agent workflow documented in [`AGENTS.md`](./AGENTS.md)
 - [x] Security headers: Helmet on the API (CSP `default-src 'none'`, HSTS in production, frame denial) and CSP/HSTS/Permissions-Policy for the static web app in `vercel.json`
 - [x] Self-serve accounts with Google, GitHub or email/password, 7-day persistent sessions and explicit sign-out
 - [x] Local-only demo seed for development (never seeded or reset in production)
@@ -237,7 +238,7 @@ docker exec agentboard-db createdb -U agentboard agentboard_test
 pnpm test
 ```
 
-Server tests cover authentication, OAuth, sessions and server-side revocation, rate limiting, security headers, optional email verification/password reset, boards, tasks, leases, agents/MCP, WebSocket realtime behavior and the local demo reset (48 tests). The MCP package tests the tools and the REST client in memory with the official MCP client (`InMemoryTransport`) and a fake API, so they need no database (6 tests).
+Server tests cover authentication, OAuth, sessions and server-side revocation, rate limiting, security headers, optional email verification/password reset, boards, tasks, leases, agents/MCP (including card tracking with `track_task`), WebSocket realtime behavior and the local demo reset (49 tests). The MCP package tests the tools and the REST client in memory with the official MCP client (`InMemoryTransport`) and a fake API, so they need no database (9 tests).
 
 CI runs on every push to `main` and on pull requests (`.github/workflows/ci.yml`): a PostgreSQL 16 service, `pnpm install --frozen-lockfile`, migrations for both `agentboard` and `agentboard_test`, then `pnpm typecheck`, `pnpm lint`, `pnpm test` and `pnpm build`.
 
@@ -333,12 +334,27 @@ Both share the same tools, authenticate with an agent API token (`Authorization:
 
 | Tool              | What it does                                                                                                                                          |
 | ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `list_boards`     | Lists the boards the agent can access with their columns and task counts. Use it to pick the board matching the project.                               |
+| `track_task`      | Creates a card on a board column or updates/moves an existing one in a single call. Accepts board and column names (case-insensitive, with aliases such as `todo`, `doing`, `completed`, `en progreso`). Without `taskId`, an existing card with the same title is reused instead of duplicated. The optional `message` posts a comment after the change (ideal for the Done summary). |
 | `list_active_work` | Lists tasks across the agent's boards, split into **active leases** (holder, whether it is you, expiry) and **open tasks** (including leases that already expired). Optional filters: `boardId`, `includeOpen`. |
 | `claim_task`      | Atomically claims a task lease (or renews your own). On conflict it returns an MCP error explaining who holds the lease and when it expires.            |
 | `release_task`    | Releases your lease so a human or another agent can claim the task. Releasing an unclaimed task is a no-op; a foreign lease returns `TASK_LOCKED`.     |
 | `send_message`    | Posts a comment on a task; it is persisted and delivered instantly over WebSockets to everyone with the task open. Allowed even when someone else holds the lease. |
 
 Errors are returned as tool results with `isError: true` and a readable message, so the agent can recover (for example, pick another open task when a lease is held).
+
+### Automatic card tracking workflow
+
+`list_boards` and `track_task` let an AI client keep the board in sync while it works, with no manual drag & drop:
+
+1. `list_boards` → identify the board for the project.
+2. `track_task({ board, title, column: "To do", description, priority })` → create the card as soon as the request arrives.
+3. `track_task({ taskId, column: "In progress" })` → move it when work starts.
+4. `track_task({ taskId, column: "Done", message: "What changed, commit, deploy and verification" })` → move it and post the summary as a comment.
+
+Creates, updates and moves go through the same permissions, locks, activity log and realtime fan-out as the web UI, so cards appear and move live in open tabs. Without `taskId`, `track_task` matches an existing card by title (case-insensitive), making retries idempotent. Column aliases (`todo`, `doing`, `completed`, `en progreso`, `completado`…) map to the default `To do` / `In progress` / `Done` columns, and custom column names or ids work directly.
+
+For a hands-off workflow in OpenCode, copy the tracking rule from [`AGENTS.md`](./AGENTS.md) into `~/.config/opencode/AGENTS.md` so it applies to every project; inside this repository the file is loaded automatically. The same workflow works in any MCP client (Claude Code, Cursor, Codex CLI, Antigravity, VS Code) by following the tool descriptions.
 
 ### Hosted endpoint and Connect AI
 
@@ -446,6 +462,7 @@ Pushes to `main` deploy automatically. Production intentionally has no demo rese
 agentboard/
 ├── .github/workflows/ci.yml    # CI: Postgres 16 service, typecheck, lint, test, build
 ├── .mcp.json                   # Project-scoped Claude Code config for the MCP server
+├── AGENTS.md                   # AI agent workflow: track cards via MCP + repo conventions
 ├── api/server.ts               # Vercel Function entry point (REST + WebSockets)
 ├── docs/                       # Demo GIF and production screenshots
 ├── vercel.json                 # Build, function config, rewrites for /api, /mcp and /ws

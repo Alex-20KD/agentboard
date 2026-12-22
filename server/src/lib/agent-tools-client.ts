@@ -1,11 +1,18 @@
 import type { AgentBoardToolClient } from '@agentboard/mcp/server';
 
-import { requireBoardAccess } from './access.js';
+import { requireBoardAccess, requireTaskAccess } from './access.js';
 import type { AuthUser } from './auth.js';
 import { AppError } from './errors.js';
-import { actorSelect, boardDetailInclude } from './includes.js';
+import { actorSelect, boardDetailInclude, taskInclude } from './includes.js';
 import { prisma } from './prisma.js';
-import { addCommentForUser, claimTaskForUser, releaseTaskForUser } from './task-actions.js';
+import {
+  addCommentForUser,
+  claimTaskForUser,
+  createTaskForUser,
+  moveTaskForUser,
+  releaseTaskForUser,
+  updateTaskForUser,
+} from './task-actions.js';
 
 function toJson<T>(value: unknown): T {
   return JSON.parse(JSON.stringify(value)) as T;
@@ -44,6 +51,27 @@ export function createAgentBoardToolClient(user: AuthUser): AgentBoardToolClient
       });
       if (!board) throw new AppError(404, 'BOARD_NOT_FOUND', 'Board not found');
       return toJson({ board });
+    },
+
+    async getTask(taskId: string) {
+      await requireTaskAccess(taskId, user.id);
+      const task = await prisma.task.findUniqueOrThrow({
+        where: { id: taskId },
+        include: taskInclude,
+      });
+      return toJson({ task });
+    },
+
+    async createTask(boardId, input) {
+      return toJson({ task: await createTaskForUser(boardId, user.id, input) });
+    },
+
+    async updateTask(taskId, input) {
+      return toJson({ task: await updateTaskForUser(taskId, user.id, input) });
+    },
+
+    async moveTask(taskId, input) {
+      return toJson({ task: await moveTaskForUser(taskId, user.id, input) });
     },
 
     async claimTask(taskId: string) {

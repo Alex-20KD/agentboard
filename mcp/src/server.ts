@@ -6,7 +6,10 @@ import type {
   BoardDetail,
   BoardSummary,
   Comment,
+  CreateTaskInput,
+  MoveTaskInput,
   Task,
+  UpdateTaskInput,
   User,
 } from './client.js';
 
@@ -19,6 +22,10 @@ export interface AgentBoardToolClient {
   me(): Promise<{ user: User | null }>;
   listBoards(): Promise<{ boards: BoardSummary[] }>;
   getBoard(boardId: string): Promise<{ board: BoardDetail }>;
+  getTask(taskId: string): Promise<{ task: Task }>;
+  createTask(boardId: string, input: CreateTaskInput): Promise<{ task: Task }>;
+  updateTask(taskId: string, input: UpdateTaskInput): Promise<{ task: Task }>;
+  moveTask(taskId: string, input: MoveTaskInput): Promise<{ task: Task }>;
   claimTask(taskId: string): Promise<{ task: Task }>;
   releaseTask(taskId: string): Promise<{ task: Task }>;
   addComment(taskId: string, body: string): Promise<{ comment: Comment; commentCount: number }>;
@@ -77,15 +84,345 @@ function formatToolError(err: unknown): ReturnType<typeof errorResult> {
   return errorResult('Unknown AgentBoard error');
 }
 
+function normalizeLabel(value: string): string {
+  return value.trim().toLowerCase().replace(/[\s_-]+/g, ' ');
+}
+
+const COLUMN_ALIASES: Record<string, string> = {
+  todo: 'to do',
+  'por hacer': 'to do',
+  pendiente: 'to do',
+  doing: 'in progress',
+  'en progreso': 'in progress',
+  'en curso': 'in progress',
+  completed: 'done',
+  complete: 'done',
+  hecho: 'done',
+  completado: 'done',
+  finalizado: 'done',
+};
+
+function findBoardSummary(boards: BoardSummary[], raw: string): BoardSummary | null {
+  const trimmed = raw.trim();
+  const byId = boards.find((board) => board.id === trimmed);
+  if (byId) return byId;
+  const wanted = normalizeLabel(trimmed);
+  return boards.find((board) => normalizeLabel(board.name) === wanted) ?? null;
+}
+
+function boardListText(boards: BoardSummary[]): string {
+  return boards.length > 0
+    ? boards.map((board) => `"${board.name}" (${board.id})`).join(', ')
+    : 'none';
+}
+
+function resolveColumn(
+  board: BoardDetail,
+  raw: string,
+): { column?: BoardDetail['columns'][number]; error?: string } {
+  const trimmed = raw.trim();
+  const byId = board.columns.find((column) => column.id === trimmed);
+  if (byId) return { column: byId };
+
+  const wanted = normalizeLabel(trimmed);
+  const direct = board.columns.find((column) => normalizeLabel(column.name) === wanted);
+  if (direct) return { column: direct };
+
+  const canonical = COLUMN_ALIASES[wanted];
+  if (canonical) {
+    const aliasMatch = board.columns.find((column) => normalizeLabel(column.name) === canonical);
+    if (aliasMatch) return { column: aliasMatch };
+  }
+
+  return {
+    error:
+      `Column "${raw}" was not found on board "${board.name}". Available columns: ` +
+      `${board.columns.map((column) => `"${column.name}" (${column.id})`).join(', ')}.`,
+  };
+}
+
 export function createAgentBoardMcpServer(client: AgentBoardToolClient): McpServer {
   const server = new McpServer(
     { name: 'agentboard', version: '0.1.0' },
     {
       instructions:
         'AgentBoard is a shared Kanban board for humans and AI agents. ' +
-        'Call list_active_work first to see what is already claimed and which tasks are open. ' +
-        'Call claim_task before working on a task, send_message to report progress to the humans ' +
-        'watching the task, and release_task when you are done so the lease frees up.',
+        'When a human asks you to do work on a project, keep its board in sync: call list_boards ' +
+        'to find the matching board, create the card in "To do" with track_task, move it to ' +
+        '"In progress" when you start, and move it to "Done" with a short summary message when ' +
+        'finished. Call list_active_work to see what is already claimed and which tasks are open. ' +
+        'Call claim_task before editing a task someone else might be working on, send_message to ' +
+        'report progress to the humans watching the task, and release_task when you are done so ' +
+        'the lease frees up.',
+    },
+  );
+
+  server.registerTool(
+    'list_boards',
+    {
+      title: 'List boards',
+      description:
+        'List the boards you can access with their columns and task counts. Use it to choose the ' +
+        'board that matches the project a human is talking about, then call track_task to create ' +
+        'or move its cards.',
+      inputSchema: {},
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async () => {
+      try {
+        const { boards } = await client.listBoards();
+        if (boards.length === 0) {
+          return textResult(
+            'No boards found. Ask a board owner to add this agent as a member of a board first.',
+          );
+        }
+
+        const details = await Promise.all(
+          boards.map(async (summary) => (await client.getBoard(summary.id)).board),
+        );
+        const lines = details.map((board) => {
+          const columns = board.columns
+            .map((column) => `${column.name} (${column.tasks.length})`)
+            .join(', ');
+          const description = board.description ? ` — ${board.description}` : '';
+          return `- "${board.name}"${description}\n  boardId: ${board.id}\n  columns: ${columns}`;
+        });
+
+        return textResult(
+          `Boards you can access (${details.length}):\n${lines.join('\n')}\n\n` +
+            'Create or move a card with track_task({ board, title, column }).',
+        );
+      } catch (err) {
+        return formatToolError(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'track_task',
+    {
+      title: 'Create or move a card',
+      description:
+        'Create a card on a project board or move/update an existing one in a single call. ' +
+        'Typical workflow: when a human asks for work, call track_task({ board, title, column: "To do", ' +
+        'description, priority }); before editing, call track_task({ taskId, column: "In progress" }); ' +
+        'when finished, call track_task({ taskId, column: "Done", message: "Short summary..." }). ' +
+        'Without taskId, an existing card with the same title on the board is reused instead of duplicated. ' +
+        'Column names are case-insensitive and accept common aliases (todo, doing, completed, en progreso...).',
+      inputSchema: {
+        title: z
+          .string()
+          .trim()
+          .min(1)
+          .max(200)
+          .optional()
+          .describe(
+            'Card title. Required when creating; without taskId, an existing card with the same title is updated/moved instead of duplicated.',
+          ),
+        taskId: z
+          .uuid()
+          .optional()
+          .describe('Existing task id (returned by track_task or list_active_work). Recommended for moves/updates.'),
+        board: z
+          .string()
+          .trim()
+          .min(1)
+          .max(100)
+          .optional()
+          .describe('Board name or id. Optional when you belong to a single board or when taskId is given.'),
+        column: z
+          .string()
+          .trim()
+          .min(1)
+          .max(60)
+          .optional()
+          .describe(
+            'Target column name or id, e.g. "To do", "In progress" or "Done". Defaults to "To do" when creating; omit to keep the current column when updating.',
+          ),
+        description: z
+          .string()
+          .trim()
+          .min(1)
+          .max(5000)
+          .optional()
+          .describe('Card description or acceptance criteria; overwrites it when provided.'),
+        priority: z
+          .enum(['LOW', 'MEDIUM', 'HIGH', 'URGENT'])
+          .optional()
+          .describe('Card priority (defaults to MEDIUM on create).'),
+        message: z
+          .string()
+          .trim()
+          .min(1)
+          .max(4000)
+          .optional()
+          .describe('Optional comment posted on the card afterwards (ideal for a Done summary with commit/deploy).'),
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async ({ title, taskId, board: boardRef, column: columnRef, description, priority, message }) => {
+      try {
+        if (!taskId && !title) {
+          return errorResult('Provide "title" to create a card or "taskId" to update/move an existing one.');
+        }
+
+        const { boards } = await client.listBoards();
+        let board: BoardDetail;
+        let existing: Task | null = null;
+        let currentColumnName = '';
+
+        if (taskId) {
+          const { task } = await client.getTask(taskId);
+          const taskBoardName = boards.find((item) => item.id === task.boardId)?.name ?? task.boardId;
+          if (boardRef) {
+            const requested = findBoardSummary(boards, boardRef);
+            if (!requested || requested.id !== task.boardId) {
+              return errorResult(
+                `Task ${taskId} belongs to board "${taskBoardName}", not "${boardRef}".`,
+              );
+            }
+          }
+          board = (await client.getBoard(task.boardId)).board;
+          const located =
+            board.columns.flatMap((item) => item.tasks).find((item) => item.id === taskId) ?? task;
+          existing = located;
+          currentColumnName =
+            board.columns.find((item) => item.id === located.columnId)?.name ?? located.columnId;
+        } else {
+          let chosen: BoardSummary | undefined;
+          if (boardRef) {
+            chosen = findBoardSummary(boards, boardRef) ?? undefined;
+            if (!chosen) {
+              return errorResult(
+                `Board "${boardRef}" was not found or you are not a member. Boards you can access: ${boardListText(boards)}.`,
+              );
+            }
+          } else if (boards.length === 0) {
+            return errorResult(
+              'No boards found. Ask a board owner to add this agent as a member of a board first.',
+            );
+          } else if (boards.length === 1) {
+            chosen = boards[0];
+          } else {
+            return errorResult(
+              `You belong to multiple boards; pass "board" with the project board name or id. Boards: ${boardListText(boards)}.`,
+            );
+          }
+          board = (await client.getBoard(chosen!.id)).board;
+
+          const wantedTitle = normalizeLabel(title!);
+          const matches: Array<{ task: Task; columnName: string }> = [];
+          for (const col of board.columns) {
+            for (const item of col.tasks) {
+              if (normalizeLabel(item.title) === wantedTitle) {
+                matches.push({ task: item, columnName: col.name });
+              }
+            }
+          }
+          if (matches.length > 1) {
+            return errorResult(
+              `Multiple cards on board "${board.name}" share the title "${title}". Pass taskId to choose one: ` +
+                matches.map((match) => `${match.task.id} (${match.columnName})`).join(', ') +
+                '.',
+            );
+          }
+          existing = matches[0]?.task ?? null;
+          currentColumnName = matches[0]?.columnName ?? '';
+        }
+
+        let targetColumn: BoardDetail['columns'][number] | undefined;
+        if (columnRef) {
+          const resolved = resolveColumn(board, columnRef);
+          if (!resolved.column) return errorResult(resolved.error ?? 'Invalid column.');
+          targetColumn = resolved.column;
+        } else if (!existing) {
+          const resolved = resolveColumn(board, 'To do');
+          if (!resolved.column) {
+            return errorResult(
+              `${resolved.error} Pass "column" explicitly when creating a card on this board.`,
+            );
+          }
+          targetColumn = resolved.column;
+        }
+
+        const summary: string[] = [];
+        let finalTask: Task;
+
+        if (!existing) {
+          const created = await client.createTask(board.id, {
+            columnId: targetColumn!.id,
+            title: title!,
+            ...(description !== undefined ? { description } : {}),
+            ...(priority !== undefined ? { priority } : {}),
+          });
+          finalTask = created.task;
+          const createdColumnName =
+            board.columns.find((item) => item.id === finalTask.columnId)?.name ??
+            targetColumn?.name ??
+            finalTask.columnId;
+          summary.push(
+            `Created "${finalTask.title}" in "${board.name}" / "${createdColumnName}" (priority ${finalTask.priority}).`,
+          );
+        } else {
+          const patch: UpdateTaskInput = {};
+          if (taskId && title !== undefined && title !== existing.title) patch.title = title;
+          if (description !== undefined && description !== existing.description) {
+            patch.description = description;
+          }
+          if (priority !== undefined && priority !== existing.priority) patch.priority = priority;
+
+          let current = existing;
+          if (Object.keys(patch).length > 0) {
+            const updated = await client.updateTask(current.id, patch);
+            current = updated.task;
+            summary.push(`Updated ${Object.keys(patch).join(', ')} on "${current.title}".`);
+          }
+
+          if (targetColumn && targetColumn.id !== current.columnId) {
+            const index = targetColumn.tasks.filter((item) => item.id !== current.id).length;
+            const moved = await client.moveTask(current.id, {
+              columnId: targetColumn.id,
+              index,
+            });
+            current = moved.task;
+            summary.push(
+              `Moved "${current.title}" from "${currentColumnName}" to "${targetColumn.name}" on board "${board.name}".`,
+            );
+          }
+
+          if (summary.length === 0) {
+            summary.push(
+              `"${current.title}" is already in "${currentColumnName}" on board "${board.name}" (no changes).`,
+            );
+          }
+          finalTask = current;
+        }
+
+        if (message) {
+          await client.addComment(finalTask.id, message);
+          summary.push('Comment posted.');
+        }
+
+        const finalColumnName =
+          board.columns.find((item) => item.id === finalTask.columnId)?.name ??
+          targetColumn?.name ??
+          currentColumnName;
+        summary.push(`taskId: ${finalTask.id}`);
+        summary.push(`column: ${finalColumnName}`);
+        return textResult(summary.join('\n'));
+      } catch (err) {
+        return formatToolError(err);
+      }
     },
   );
 
@@ -166,7 +503,7 @@ export function createAgentBoardMcpServer(client: AgentBoardToolClient): McpServ
           );
         }
         sections.push(
-          'Next: claim_task({ taskId }) before editing a task, send_message({ taskId, message }) to post an update, release_task({ taskId }) when finished.',
+          'Next: track_task({ taskId, column }) to move a card (e.g. In progress or Done), claim_task({ taskId }) before editing a task someone else might hold, send_message({ taskId, message }) to post an update, release_task({ taskId }) when finished.',
         );
 
         return textResult(sections.join('\n\n'));
@@ -283,4 +620,14 @@ export function createAgentBoardMcpServer(client: AgentBoardToolClient): McpServ
   return server;
 }
 
-export type { AgentBoardClient, BoardDetail, BoardSummary, Comment, Task, User };
+export type {
+  AgentBoardClient,
+  BoardDetail,
+  BoardSummary,
+  Comment,
+  CreateTaskInput,
+  MoveTaskInput,
+  Task,
+  UpdateTaskInput,
+  User,
+};

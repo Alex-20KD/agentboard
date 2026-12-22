@@ -67,6 +67,26 @@ export interface Comment {
   author: Actor;
 }
 
+export interface CreateTaskInput {
+  columnId: string;
+  title: string;
+  description?: string | null;
+  priority?: Priority;
+  assigneeId?: string | null;
+}
+
+export interface UpdateTaskInput {
+  title?: string;
+  description?: string | null;
+  priority?: Priority;
+  assigneeId?: string | null;
+}
+
+export interface MoveTaskInput {
+  columnId: string;
+  index: number;
+}
+
 export class AgentBoardApiError extends Error {
   readonly status: number;
   readonly code: string;
@@ -163,6 +183,27 @@ export class AgentBoardClient {
 
   async getTask(taskId: string): Promise<{ task: Task }> {
     return this.request(`/api/tasks/${encodeURIComponent(taskId)}`);
+  }
+
+  async createTask(boardId: string, input: CreateTaskInput): Promise<{ task: Task }> {
+    return this.request(`/api/boards/${encodeURIComponent(boardId)}/tasks`, {
+      method: 'POST',
+      body: input,
+    });
+  }
+
+  async updateTask(taskId: string, input: UpdateTaskInput): Promise<{ task: Task }> {
+    return this.request(`/api/tasks/${encodeURIComponent(taskId)}`, {
+      method: 'PATCH',
+      body: input,
+    });
+  }
+
+  async moveTask(taskId: string, input: MoveTaskInput): Promise<{ task: Task }> {
+    return this.request(`/api/tasks/${encodeURIComponent(taskId)}/move`, {
+      method: 'POST',
+      body: input,
+    });
   }
 
   async claimTask(taskId: string): Promise<{ task: Task }> {
