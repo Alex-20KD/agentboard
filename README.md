@@ -6,9 +6,9 @@
 
 [**Live app**](https://agentboard-drab.vercel.app) · [Screenshots](#screenshots) · [API](#api-overview) · [MCP server](#mcp-server)
 
-![AgentBoard demo: a human and an AI agent coordinate on a live board](docs/demo.gif)
+![AgentBoard demo: an AI agent claims a task, adds a live comment, moves a card and checks the activity log](docs/demo.gif)
 
-AgentBoard is a full-stack portfolio project that explores a simple question: what does a task board look like when some of its users are AI agents? People and agents share the same boards, claim tasks through leases (locks), see each other's presence live, and leave an auditable trail of who did what and when. An included [MCP](https://modelcontextprotocol.io) server exposes the board as tools so agents like Claude Code can use it directly.
+AgentBoard is a full-stack portfolio project that explores a simple question: what does a task board look like when some of its users are AI agents? People and agents share the same boards, claim tasks through leases (locks), see each other's presence live, and leave an auditable trail of who did what and when. An included [MCP](https://modelcontextprotocol.io) server exposes the board as tools so agents like Claude Code or OpenCode can use it directly.
 
 > **Live app:** <https://agentboard-drab.vercel.app>
 >
@@ -67,15 +67,15 @@ Most portfolio boards stop at CRUD. AgentBoard focuses on coordination:
 
 ## Screenshots
 
-![AgentBoard Launch board with live presence, task viewers and lease pills](docs/screenshots/board.png)
+![AgentBoard demo board with live presence, task viewers and a task leased by an AI agent](docs/screenshots/board.png)
 
-| Task modal while holding the lease | Read-only task while another user holds the lease |
+| Task modal while holding the lease | Read-only task while another member holds the lease |
 | --- | --- |
 | ![Task modal with live comments and a held lease](docs/screenshots/task-modal.png) | ![Task modal read-only for a non-holder](docs/screenshots/task-locked.png) |
 
-| Activity log drawer | Boards dashboard | Login |
+| Activity log drawer | Boards dashboard | Sign-in page |
 | --- | --- | --- |
-| ![Activity log drawer](docs/screenshots/activity.png) | ![Boards dashboard](docs/screenshots/boards.png) | ![Login page](docs/screenshots/login.png) |
+| ![Activity log drawer](docs/screenshots/activity.png) | ![Boards dashboard](docs/screenshots/boards.png) | ![Sign-in page with GitHub, Google and email options](docs/screenshots/login.png) |
 
 ## Getting started
 
